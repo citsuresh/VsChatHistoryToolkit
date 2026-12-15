@@ -18,6 +18,69 @@ public class CliTests
 
     private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement;
 
+    [Fact]
+    public void Schema_diagnostic_is_metadata_only_bounded_and_works_on_an_unknown_version()
+    {
+        using var fx = new FixtureStore(schemaVersion: 11);
+        fx.AddSession(A, summary: null, repo: null, cwd: null, branch: null);
+        fx.Exec("CREATE TABLE unrelated(secret TEXT)");
+        var before = File.ReadAllBytes(fx.DbPath);
+
+        var (exit, output, error) = Run(fx, "schema");
+
+        Assert.Equal(0, exit);
+        Assert.Empty(error);
+        Assert.Equal(before, File.ReadAllBytes(fx.DbPath));
+        Assert.DoesNotContain(A, output);
+        Assert.DoesNotContain("unrelated", output);
+        var result = Json(output);
+        Assert.Equal(11, result.GetProperty("schema_version").GetInt64());
+        Assert.Equal(8, result.GetProperty("tables").GetArrayLength());
+        Assert.False(result.GetProperty("truncated").GetBoolean());
+        Assert.Contains("schema: 11", Run(fx, "schema", "--text").Out);
+        Assert.Equal(1, Run(fx, "schema", "extra").Exit);
+        Assert.Equal(3, Run(fx, "stats").Exit);
+    }
+
+    [Fact]
+    public void Schema10_numeric_breakdown_contract_and_incomplete_counter_error()
+    {
+        using var fx = new FixtureStore(schemaVersion: 10);
+        fx.AddSession(A, summary: null, repo: null, cwd: null, branch: null);
+        fx.AddUsageTable();
+        fx.AddUsage(A, 4, "1", 10, 2, nanoAiu: 5, multiplier: 0.33);
+        fx.AddUsage(A, 8, "1", 20, 3, nanoAiu: 7, multiplier: 1);
+
+        var (exit, output, _) = Run(fx, "usage-breakdown", "--group-by", "day");
+        Assert.Equal(0, exit);
+        var total = Json(output).GetProperty("total");
+        Assert.Equal(2, total.GetProperty("requests").GetInt64());
+        Assert.Equal(30, total.GetProperty("input_tokens").GetInt64());
+        Assert.Equal(12, total.GetProperty("nano_aiu").GetInt64());
+        Assert.Equal(1.33, total.GetProperty("credits").GetDouble());
+        Assert.DoesNotContain(A, output);
+
+        // Partial policy: a NULL counter is never summed as zero; the sum covers only requests that have it and is flagged.
+        fx.Exec("UPDATE assistant_usage_events SET input_tokens=NULL WHERE turn_index=8");
+        var partial = Run(fx, "usage-breakdown", "--group-by", "day");
+        Assert.Equal(0, partial.Exit);
+        var partialTotal = Json(partial.Out).GetProperty("total");
+        Assert.Equal(2, partialTotal.GetProperty("requests").GetInt64());
+        Assert.Equal(10, partialTotal.GetProperty("input_tokens").GetInt64());
+        Assert.Equal(5, partialTotal.GetProperty("output_tokens").GetInt64());
+        Assert.Equal(1, partialTotal.GetProperty("incomplete_requests").GetInt64());
+        Assert.Contains("lack an input or output token counter", Json(partial.Out).GetProperty("note").GetString());
+        Assert.Contains("1 incomplete", Run(fx, "usage-breakdown", "--group-by", "day", "--text").Out);
+
+        // No request has the counter: unavailable (null), never 0.
+        fx.Exec("UPDATE assistant_usage_events SET input_tokens=NULL");
+        var none = Json(Run(fx, "usage-breakdown", "--group-by", "day").Out).GetProperty("total");
+        Assert.False(none.TryGetProperty("input_tokens", out _)); // null properties are omitted by the contract
+        Assert.Equal(2, none.GetProperty("incomplete_requests").GetInt64());
+        Assert.Contains("in unavailable", Run(fx, "usage-breakdown", "--group-by", "day", "--text").Out);
+        Assert.DoesNotContain(A, partial.Out);
+    }
+
     [Theory]
     [InlineData("model", "opus")]
     [InlineData("group-by", "day")]

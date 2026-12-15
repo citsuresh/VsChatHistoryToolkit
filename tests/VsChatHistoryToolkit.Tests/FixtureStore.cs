@@ -4,7 +4,7 @@ using VsChatHistoryToolkit;
 namespace VsChatHistoryToolkit.Tests;
 
 /// <summary>
-/// Generates a synthetic Copilot CLI store (schema 8, WAL mode) in a temp folder. Nothing here comes from real chats.
+/// Generates a synthetic Copilot CLI store (schema 8 or 10, WAL mode) beneath the test output. Nothing comes from real chats.
 /// </summary>
 public sealed class FixtureStore : IDisposable
 {
@@ -15,7 +15,8 @@ public sealed class FixtureStore : IDisposable
 
     public FixtureStore(int schemaVersion = 8, bool createDb = true, SchemaMarker marker = SchemaMarker.Table)
     {
-        Root = Path.Combine(Path.GetTempPath(), "vschat-tests-" + Guid.NewGuid().ToString("N"));
+        SchemaVersion = schemaVersion;
+        Root = Path.Combine(AppContext.BaseDirectory, "fixtures", "vschat-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Root);
         LogDir = Path.Combine(Root, "_log");
         Directory.CreateDirectory(SessionStateDir);
@@ -23,6 +24,7 @@ public sealed class FixtureStore : IDisposable
     }
 
     public string Root { get; }
+    private int SchemaVersion { get; }
     public string LogDir { get; }
     public string DbPath => Path.Combine(Root, "session-store.db");
     public string SessionStateDir => Path.Combine(Root, "session-state");
@@ -97,10 +99,11 @@ public sealed class FixtureStore : IDisposable
 
     /// <summary>Creates the per-request usage table with the columns of the real store (synthetic rows only).</summary>
     public void AddUsageTable(bool dropColumn = false, bool withId = true, bool withMultiplier = true) => Exec($"""
-        CREATE TABLE assistant_usage_events({(withId ? "id INTEGER PRIMARY KEY AUTOINCREMENT, " : "")}session_id TEXT NOT NULL, turn_index INTEGER NOT NULL,
-            agent_id TEXT, parent_tool_call_id TEXT, model TEXT NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
-            cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL, reasoning_tokens INTEGER,
-            {(dropColumn ? "" : "total_nano_aiu INTEGER,")} {(withMultiplier ? "request_multiplier REAL," : "")} duration_ms INTEGER NOT NULL, created_at TEXT NOT NULL)
+        CREATE TABLE assistant_usage_events({(withId ? "id INTEGER PRIMARY KEY AUTOINCREMENT, " : "")}session_id TEXT NOT NULL, turn_index INTEGER {(SchemaVersion == 10 ? "" : "NOT NULL")},
+            agent_id TEXT, parent_tool_call_id TEXT, model TEXT NOT NULL, input_tokens INTEGER {(SchemaVersion == 10 ? "" : "NOT NULL")}, output_tokens INTEGER {(SchemaVersion == 10 ? "" : "NOT NULL")},
+            cache_read_tokens INTEGER {(SchemaVersion == 10 ? "" : "NOT NULL")}, cache_write_tokens INTEGER {(SchemaVersion == 10 ? "" : "NOT NULL")}, reasoning_tokens INTEGER,
+            {(dropColumn ? "" : "total_nano_aiu INTEGER,")} {(withMultiplier ? "request_multiplier REAL," : "")} duration_ms INTEGER {(SchemaVersion == 10 ? "" : "NOT NULL")}, created_at TEXT NOT NULL
+            {(SchemaVersion == 10 ? ", time_to_first_token_ms INTEGER, inter_token_latency_ms INTEGER, initiator TEXT, api_endpoint TEXT, reasoning_effort TEXT, finish_reason TEXT, content_filter_triggered INTEGER, token_details_json TEXT, output_ttft_ms REAL, copilot_usage_model TEXT, event_id TEXT" : "")})
         """);
 
     /// <summary>Adds one request row; <paramref name="multiplier"/> is written only when given, so it also works on a table without request_multiplier.</summary>

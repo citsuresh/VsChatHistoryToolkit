@@ -3,15 +3,15 @@
 This file is overwritten (not appended) at the end of each working session.
 
 ## Current Focus
-- `toolkit-turn-gaps`: additive `usage-turns <id> [--limit N]` for numeric newest-20 turn snapshots, real UTC usage-event endpoints and whole-session totals. Existing `usage --by-turn` stays first-100.
+- Schema 10 support (history schema 8 and 10 supported; others fail closed with `schema_mismatch`). Partial-counter policy: see `docs/CLI_CONTRACT.md` "Supported schemas and incomplete counters". New metadata-only `schema` command.
 
 ## Open Tasks / Known Issues
-- Independent audit found clamping metadata missing on unavailable/empty `usage-turns` results. Authorized fix (`toolkit-clamp-fix`) preserves the signal and fixed note on both early-return paths, with 12 regression cases covering missing/unusable tables and empty sessions. Final build succeeded and the full generated-fixture suite passed 467 tests (previous baseline 455).
-- Registered graph remains at commit `6e1aa5d`; it has not been rebuilt for the newer usage commands.
-- CopilotUsageMeter and its submodule are outside this task; no real chat data or stores are used for validation.
+- Toolkit `VERSION` bumped 1 to 2 for schema 10 (the build script rebuilds when it changes); skill `vs-chat-history` is v14.
+- Uncommitted: all schema 10 work is in the working tree, nothing committed, pushed or installed. CopilotUsageMeter must republish the CLI afterwards.
+- `usage-breakdown`, `usage`, `usage-turns`, `usage-top` and `stats` now report `incomplete_requests`; consumers should treat non-zero as partial.
+- Registered graph remains at commit `6e1aa5d`; it has not been rebuilt for the newer commands.
 
 ## Recently Changed Files
-- Core: `ChatStore.cs`, `Results.cs`.
-- CLI: `CliRunner.cs`, `ParsedArgs.cs`, `TextFormatter.cs`.
-- Tests: new `UsageTurnsTests.cs` and `UsageTurnsCliTests.cs` using generated fixtures only.
-- Documentation: `README.md`, `docs/CLI_CONTRACT.md`, `docs/CODE_SUMMARY.md`, `docs/DESIGN_DECISIONS.md` and this file.
+- Core: `StoreConnection.cs`, `ChatStore.cs`, `Results.cs`. CLI: `CliRunner.cs`, `TextFormatter.cs`.
+- Tests: `FixtureStore.cs` (schema 10 fixtures), `ReadCommandTests.cs`, `CliTests.cs`, `UsageTurnsTests.cs`, `UsageTurnsCliTests.cs`, `UsageBreakdownTests.cs`; synthetic fixtures only.
+- Documentation: `README.md`, `docs/CLI_CONTRACT.md`, `docs/DESIGN_DECISIONS.md` and this file.

@@ -78,7 +78,7 @@ public class UsageBreakdownTests
         Assert.Equal(count, result.Count);
         AssertAdditiveTotals(result);
         using var json = JsonDocument.Parse(JsonOut.Serialize(result));
-        var expected = groupBy.Split(',').Concat(new[] { "requests", "nano_aiu", "credits", "input_tokens", "output_tokens", "chats" }).Order().ToArray();
+        var expected = groupBy.Split(',').Concat(new[] { "requests", "nano_aiu", "credits", "input_tokens", "output_tokens", "chats", "incomplete_requests" }).Order().ToArray();
         foreach (var row in json.RootElement.GetProperty("rows").EnumerateArray())
             Assert.Equal(expected, row.EnumerateObject().Select(x => x.Name).Order().ToArray());
         if (groupBy == "repo") Assert.Equal(result.Total!.Chats, result.Rows.Sum(x => x.Chats));
@@ -480,7 +480,7 @@ public class UsageBreakdownTests
         Assert.Equal(Caps.Coverage, root.GetProperty("coverage").GetString());
         Assert.True(root.GetProperty("ok").GetBoolean());
         Assert.Equal(5, root.GetProperty("count").GetInt32());
-        Assert.Equal(new[] { "chats", "credits", "input_tokens", "nano_aiu", "output_tokens", "requests" },
+        Assert.Equal(new[] { "chats", "credits", "incomplete_requests", "input_tokens", "nano_aiu", "output_tokens", "requests" },
             root.GetProperty("total").EnumerateObject().Select(x => x.Name).Order());
         Assert.Contains("total: 7 requests, nano_aiu 1920, credits 25.16, in 2800, out 280, 5 chats", text.Output);
         Assert.Contains("coverage: session-store.db only", text.Output);

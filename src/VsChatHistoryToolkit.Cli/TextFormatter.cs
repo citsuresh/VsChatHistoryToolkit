@@ -11,6 +11,12 @@ public static class TextFormatter
         var sb = new StringBuilder();
         switch (result)
         {
+            case SchemaResult s:
+                Line(sb, $"schema: {s.SchemaVersion?.ToString() ?? "unknown"}; user_version: {s.UserVersion}");
+                foreach (var table in s.Tables)
+                    foreach (var column in table.Columns)
+                        Line(sb, $"  {table.Name}.{column.Name}: {column.Type}; not_null={column.NotNull}; pk={column.PrimaryKey}");
+                break;
             case SearchResult s:
                 Line(sb,$"search: {s.Count} hit(s) for [{string.Join(", ", s.Terms)}]");
                 foreach (var h in s.Hits)
@@ -99,14 +105,14 @@ public static class TextFormatter
                 Line(sb,$"usage-breakdown: {s.Count} row(s) by {string.Join(",", s.GroupBy)}{(s.From is null ? "" : $" from {s.From}")}{(s.To is null ? "" : $" before {s.To}")}");
                 if (s.Note is not null) Line(sb,$"  {s.Note}");
                 if (s.Total is { } total)
-                    Line(sb,$"  total: {BreakdownLine(total.Requests, total.NanoAiu, total.Credits, total.InputTokens, total.OutputTokens, total.Chats)}");
+                    Line(sb,$"  total: {BreakdownLine(total.Requests, total.NanoAiu, total.Credits, total.InputTokens, total.OutputTokens, total.Chats, total.IncompleteRequests)}");
                 foreach (var x in s.Rows)
                 {
                     var keys = new List<string>();
                     if (x.Day is not null) keys.Add($"day {x.Day}");
                     if (x.Repo is not null) keys.Add($"repo {x.Repo}");
                     if (x.Model is not null) keys.Add($"model {x.Model}");
-                    Line(sb,$"  {string.Join("  ", keys)}: {BreakdownLine(x.Requests, x.NanoAiu, x.Credits, x.InputTokens, x.OutputTokens, x.Chats)}");
+                    Line(sb,$"  {string.Join("  ", keys)}: {BreakdownLine(x.Requests, x.NanoAiu, x.Credits, x.InputTokens, x.OutputTokens, x.Chats, x.IncompleteRequests)}");
                 }
                 break;
             case DoctorResult s:
@@ -216,10 +222,10 @@ public static class TextFormatter
     }
 
     private static string UsageLine(UsageTotals t) =>
-        $"{t.Requests} requests, in {t.InputTokens} (cache read {t.CacheReadTokens}, cache write {t.CacheWriteTokens}), out {t.OutputTokens}, reasoning {t.ReasoningTokens}, nano_aiu {t.NanoAiu}{Credits(t.Credits)}, {t.DurationMs} ms";
+        $"{t.Requests} requests, in {t.InputTokens} (cache read {t.CacheReadTokens}, cache write {t.CacheWriteTokens}), out {t.OutputTokens}, reasoning {t.ReasoningTokens}, nano_aiu {t.NanoAiu}{Credits(t.Credits)}, {t.DurationMs} ms{(t.IncompleteRequests > 0 ? $", {t.IncompleteRequests} incomplete" : "")}";
 
-    private static string BreakdownLine(long requests, long nanoAiu, double? credits, long input, long output, long chats) =>
-        $"{requests} requests, nano_aiu {nanoAiu}{Credits(credits)}, in {input}, out {output}, {chats} chats";
+    private static string BreakdownLine(long requests, long nanoAiu, double? credits, long? input, long? output, long chats, long incomplete) =>
+        $"{requests} requests, nano_aiu {nanoAiu}{Credits(credits)}, in {input?.ToString() ?? "unavailable"}, out {output?.ToString() ?? "unavailable"}, {chats} chats{(incomplete > 0 ? $", {incomplete} incomplete" : "")}";
 
     /// <summary>", credits N" with at least one decimal (11.0, 0.25), or nothing when the store has no request_multiplier column.</summary>
     private static string Credits(double? c) =>

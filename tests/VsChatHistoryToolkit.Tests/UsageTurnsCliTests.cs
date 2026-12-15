@@ -57,7 +57,7 @@ public class UsageTurnsCliTests
         Assert.Equal("2026-01-02T01:04:05.123Z", turn.GetProperty("first_at").GetString());
         Assert.Equal(turn.GetProperty("first_at").GetString(), turn.GetProperty("last_at").GetString());
         Assert.True(turn.GetProperty("timestamps_complete").GetBoolean());
-        var names = new[] { "requests", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "nano_aiu", "duration_ms" }
+        var names = new[] { "requests", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "nano_aiu", "duration_ms", "incomplete_requests" }
             .Concat(withMultiplier ? new[] { "credits" } : Array.Empty<string>()).Order();
         foreach (var totals in new[] { root.GetProperty("total"), turn.GetProperty("totals") })
         {

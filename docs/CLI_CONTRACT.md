@@ -25,7 +25,7 @@ JSON mode: printed to stdout. `--text` mode: printed to stderr as `error (<code>
 | 0 | | success |
 | 1 | `usage` | bad arguments, bad id shape, empty or over-long title, no searchable words |
 | 2 | `not_found` | no such session row, no session folder or `workspace.yaml`, nothing to undo |
-| 3 | `store_unavailable`, `schema_mismatch` | database missing or cannot be opened; the schema version is not 8 (the `schema_version` table must hold exactly one row, and its version is read; `PRAGMA user_version` is used only when that table does not exist; the message names the found version and where it came from) |
+| 3 | `store_unavailable`, `schema_mismatch` | database missing or cannot be opened; the schema version is not 8 or 10 (the `schema_version` table must hold exactly one row, and its version is read; `PRAGMA user_version` is used only when that table does not exist; the message names the found version and where it came from) |
 | 4 | `refused` | session looks active or recently used (no `--force`); undo target changed since the rename; `workspace.yaml` not valid UTF-8 |
 | 5 | `write_failed` | database locked, log not writable, YAML replace failed, or commit failed. The message states what state was left |
 | 6 | `internal` | unexpected error |
@@ -141,6 +141,9 @@ Files edited or created in chats, read from the `session_files` table (read-only
 ### `stats`
 `total_sessions`, `total_turns`, `by_repository[]`, `by_cwd[]`, `by_month[]` (each `{key, sessions}`; month is the session start `yyyy-MM`; empty values are `unknown`). When the usage table exists, also `usage`: `sessions_with_usage`, `total` (usage totals over all requests), `by_model[]` (top 25) and `by_month[]` (`{month, totals}` from each request's `created_at`, newest first, top 25). It is omitted when the table is absent or lacks a column this tool reads.
 
+### `schema`
+Metadata-only diagnostic that works on any schema version, including unsupported ones: reports `schema_version` (null unless `schema_version` holds exactly one integer row), `user_version`, and the column names, declared types, `not_null` and `pk` flags of the eight known tables. It never reads history rows, titles or messages, and is bounded to 64 columns per table (`truncated`). Use it to see why `schema_mismatch` happened.
+
 ### `doctor`
 A read-only health report. It opens the database read-only, lists the folders directly under `session-state` and reads the size of each `events.jsonl`; it never opens chat files for reading, and never writes, moves or deletes anything. Result: `session_rows`, `session_state_folder_present`, `session_state_listed`, `session_folders` (folders directly under `session-state`), `rows_without_folder` and `folders_without_row` (full counts; ids are compared case-insensitively) with `rows_without_folder_ids[]` and `folders_without_row_names[]` (ordinal order, at most 25 each, `truncated` set when more), `sessions_without_turns`, `sessions_without_usage` (omitted when the usage table is absent or lacks a column this tool reads), and `largest_events_files[]` (`{session_id, bytes}`: the folder name and file size only, largest first, ties by name, at most 10, `truncated` set when more files exist). A missing `session-state` folder is a known state: `session_state_folder_present` is `false`, `session_state_listed` stays `true`, there are 0 folders and every session row counts as without a folder. When `session-state` exists but cannot be listed, `session_state_listed` is `false`, `session_folders`, `rows_without_folder` and `folders_without_row` are omitted (unknown, never a guess from a partial listing), the two id lists and `largest_events_files[]` are empty, and `truncated` is set. An `events.jsonl` whose size cannot be read is left out of `largest_events_files[]` and sets `truncated`.
 
@@ -172,6 +175,13 @@ Result: `session_id`, `dry_run`, `applied`, `forced`, `active_signals[]`, `old_t
 
 ### `undo-rename <id> [--force] [--dry-run]`
 Restores the old values of the latest applied rename of that session that has not been undone yet (repeat to step back further). Refused (exit 4) if the title, `user_named` line or summary no longer equals what the rename wrote, unless `--force`. Same active check, steps, result shape and `note` as `rename`.
+
+## Supported schemas and incomplete counters
+
+- Schema 8 and schema 10 are supported. Schema 10 is accepted only when the tables and columns the toolkit reads exist with the expected declared types and `search_index` is an FTS5 table; anything else (including 9, 11 or a non-integer marker) is `schema_mismatch`, exit 3, and nothing is read or written.
+- Schema 10 makes `assistant_usage_events.turn_index`, the token counters and `duration_ms` nullable and adds telemetry columns, which the toolkit ignores.
+- **Policy for NULL counters (never zero-filled):** a sum covers only the requests that have the counter. Every usage totals object (`usage`, `usage-turns`, `usage-top` rows, `stats.usage`, `usage-breakdown`) carries `incomplete_requests`, the number of requests missing at least one of `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `duration_ms` (for `usage-breakdown`: `input_tokens` or `output_tokens`). A non-zero value means the totals are **partial lower bounds**; when it equals `requests`, the token figures carry no information. In `usage-breakdown`, `input_tokens`/`output_tokens` are omitted (null, unavailable) when no request in the group has the counter; a note states the partial count. Credits (`request_multiplier`) keep their existing rule.
+- Requests with a NULL `turn_index` stay in session, model and total figures but cannot be placed in `by_turn` or `usage-turns` rows; the result sets `truncated` and the note says how many.
 
 ## Undo log
 

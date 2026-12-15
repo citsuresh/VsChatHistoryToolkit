@@ -549,6 +549,25 @@ public class ReadCommandTests
 
     // ---- store access ----
 
+    [Theory]
+    [InlineData("UPDATE schema_version SET version=10.5")]
+    [InlineData("UPDATE schema_version SET version='invalid'")]
+    [InlineData("ALTER TABLE schema_version RENAME COLUMN version TO invalid")]
+    [InlineData("UPDATE schema_version SET version=11")]
+    [InlineData("ALTER TABLE sessions DROP COLUMN repository")]
+    [InlineData("ALTER TABLE turns DROP COLUMN timestamp")]
+    [InlineData("DROP TABLE search_index; CREATE TABLE search_index(content, session_id, source_type, source_id)")]
+    [InlineData("ALTER TABLE assistant_usage_events DROP COLUMN input_tokens")]
+    [InlineData("ALTER TABLE assistant_usage_events DROP COLUMN duration_ms; ALTER TABLE assistant_usage_events ADD COLUMN duration_ms TEXT")]
+    public void Schema10_rejects_unknown_or_malformed_shapes_before_reading_or_writing(string sql)
+    {
+        using var fx = new FixtureStore(schemaVersion: 10);
+        fx.AddUsageTable();
+        fx.Exec(sql);
+        Assert.Equal(ErrorKind.SchemaMismatch, Assert.Throws<ToolkitException>(() => StoreConnection.OpenReadOnly(fx.Paths)).Kind);
+        Assert.Equal(ErrorKind.SchemaMismatch, Assert.Throws<ToolkitException>(() => StoreConnection.OpenReadWrite(fx.Paths, 1000)).Kind);
+    }
+
     [Fact]
     public void Schema_mismatch_names_the_found_version()
     {
@@ -559,10 +578,12 @@ public class ReadCommandTests
         Assert.Equal(ExitCodes.StoreUnavailable, ex.ExitCode);
     }
 
-    [Fact]
-    public void The_schema_version_comes_from_the_schema_version_table_like_the_real_store()
+    [Theory]
+    [InlineData(8)]
+    [InlineData(10)]
+    public void The_schema_version_comes_from_the_schema_version_table_like_the_real_store(int version)
     {
-        using var fx = new FixtureStore(schemaVersion: 8, marker: FixtureStore.SchemaMarker.Table);
+        using var fx = new FixtureStore(schemaVersion: version, marker: FixtureStore.SchemaMarker.Table);
         using var conn = StoreConnection.OpenReadOnly(fx.Paths);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "PRAGMA user_version";
@@ -661,20 +682,24 @@ public class ReadCommandTests
         Assert.Equal(ErrorKind.StoreUnavailable, ex.Kind);
     }
 
-    [Fact]
-    public void Read_connection_cannot_write()
+    [Theory]
+    [InlineData(8)]
+    [InlineData(10)]
+    public void Read_connection_cannot_write(int version)
     {
-        using var fx = new FixtureStore();
+        using var fx = new FixtureStore(schemaVersion: version);
         using var conn = StoreConnection.OpenReadOnly(fx.Paths);
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "INSERT INTO sessions(id) VALUES('x')";
         Assert.Throws<SqliteException>(() => cmd.ExecuteNonQuery());
     }
 
-    [Fact]
-    public void Read_sees_rows_that_are_only_in_the_wal_while_a_writer_is_open()
+    [Theory]
+    [InlineData(8)]
+    [InlineData(10)]
+    public void Read_sees_rows_that_are_only_in_the_wal_while_a_writer_is_open(int version)
     {
-        using var fx = new FixtureStore();
+        using var fx = new FixtureStore(schemaVersion: version);
         using var writer = fx.OpenWriter();
         void X(string sql) { using var c = writer.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
         X("PRAGMA wal_autocheckpoint=0");

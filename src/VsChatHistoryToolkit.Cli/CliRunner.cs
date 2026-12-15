@@ -28,6 +28,7 @@ public static class CliRunner
           files --path <text> [--limit N]
           stats
           doctor
+          schema
           rename <id> "<title>" [--force] [--dry-run]
           undo-rename <id> [--force] [--dry-run]
 
@@ -88,6 +89,10 @@ public static class CliRunner
 
         switch (a.Command)
         {
+            case "schema":
+                a.Require(0, "schema");
+                return StoreConnection.InspectSchema(paths);
+
             case "search":
                 if (a.Positionals.Count == 0) throw new ToolkitException(ErrorKind.Usage, "Usage: search <terms...> [--limit N]");
                 return store.Search(string.Join(' ', a.Positionals), a.IntOption("limit"));

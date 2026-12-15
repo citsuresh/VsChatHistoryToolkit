@@ -313,8 +313,8 @@ public sealed class ChatStore
         using var cmd = conn.CreateCommand();
         cmd.CommandText = $"""
             WITH u AS (
-                SELECT session_id, COUNT(*) AS n, COALESCE(SUM(input_tokens), 0) AS i, COALESCE(SUM(output_tokens), 0) AS o,
-                       COALESCE(SUM(cache_read_tokens), 0) AS cr, COALESCE(SUM(reasoning_tokens), 0) AS r,
+                SELECT session_id, COUNT(*) AS n, {RequiredSum("input_tokens")} AS i, {RequiredSum("output_tokens")} AS o,
+                       {RequiredSum("cache_read_tokens")} AS cr, COALESCE(SUM(reasoning_tokens), 0) AS r, {IncompleteSum} AS inc,
                        COALESCE(SUM(total_nano_aiu), 0) AS aiu, MAX(created_at) AS last_at, {metric} AS score,
                        {(credits ? CreditsSum : "NULL")} AS credits
                 FROM assistant_usage_events
@@ -322,7 +322,7 @@ public sealed class ChatStore
                   AND ($to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < $to)
                 GROUP BY session_id
             )
-            SELECT u.session_id, s.summary, u.n, u.i, u.o, u.cr, u.r, u.aiu, u.last_at, u.credits
+            SELECT u.session_id, s.summary, u.n, u.i, u.o, u.cr, u.r, u.aiu, u.last_at, u.credits, u.inc
             FROM u LEFT JOIN sessions s ON s.id = u.session_id
             ORDER BY u.score DESC, u.session_id
             LIMIT $n
@@ -343,7 +343,7 @@ public sealed class ChatStore
                 truncated |= cut;
                 var n = r.GetInt64(2);
                 list.Add(new UsageTopItem(sid, title, source, n, r.GetInt64(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6), r.GetInt64(7),
-                    credits ? ReadCredits(r, 9, n) : null, Str(r, 8)));
+                    credits ? ReadCredits(r, 9, n) : null, Str(r, 8), r.GetInt64(10)));
             }
         }
 
@@ -400,8 +400,9 @@ public sealed class ChatStore
         var aggregates = $"""
             COUNT(*) AS requests, COALESCE(SUM(total_nano_aiu), 0) AS nano_aiu,
             {(credits ? CreditsSum : "NULL")} AS credits,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COUNT(DISTINCT session_id) AS chats
+            CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(input_tokens) END AS input_tokens, CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(output_tokens) END AS output_tokens,
+            COUNT(DISTINCT session_id) AS chats,
+            COALESCE(SUM(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL THEN 1 ELSE 0 END), 0) AS incomplete_requests
             """;
         using var cmd = conn.CreateCommand();
         // One statement keeps total and rows on the same read snapshot, including while VS records more requests.
@@ -444,15 +445,17 @@ public sealed class ChatStore
             if (rows.Count == take) { truncated = true; break; }
             var totals = ReadBreakdownTotals(r, credits);
             rows.Add(new UsageBreakdownItem(Str(r, 1), Str(r, 2), Str(r, 3), totals.Requests, totals.NanoAiu,
-                totals.Credits, totals.InputTokens, totals.OutputTokens, totals.Chats));
+                totals.Credits, totals.InputTokens, totals.OutputTokens, totals.Chats, totals.IncompleteRequests));
         }
         var note = truncated ? $"Rows are limited to {take}; total covers all filtered requests." : null;
+        if (total.IncompleteRequests > 0)
+            note += $"{(note is null ? "" : " ")}{total.IncompleteRequests} request(s) lack an input or output token counter; token sums cover only requests that have the counter (null when none do).";
         return new UsageBreakdownResult(from, to, groups, true, note, take, total, rows) { Truncated = truncated };
     }
 
     private static UsageBreakdownTotals ReadBreakdownTotals(SqliteDataReader r, bool credits) =>
         new(r.GetInt64(4), r.GetInt64(5), credits ? ReadCredits(r, 6, r.GetInt64(4)) : null,
-            r.GetInt64(7), r.GetInt64(8), r.GetInt64(9));
+            r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8), r.GetInt64(9), r.GetInt64(10));
 
     /// <summary>Returns a bounded summary of selected event metadata for one session.</summary>
     public EventsResult Events(string id)
@@ -833,15 +836,15 @@ public sealed class ChatStore
                        usage_timestamp_utc(created_at) AS usage_at
                 FROM assistant_usage_events WHERE session_id = $id
             ), recent AS (
-                SELECT turn_index FROM filtered GROUP BY turn_index ORDER BY turn_index DESC LIMIT $n
+                SELECT turn_index FROM filtered WHERE turn_index IS NOT NULL GROUP BY turn_index ORDER BY turn_index DESC LIMIT $n
             )
             SELECT 0 AS row_kind, NULL AS turn_index, {aggregates}, NULL AS peak_input_tokens,
                    NULL AS first_at, NULL AS last_at, NULL AS timestamps_complete,
-                   COUNT(DISTINCT turn_index) AS turn_count
+                   COUNT(DISTINCT turn_index) AS turn_count, COUNT(*) - COUNT(turn_index) AS unassigned_requests
             FROM filtered
             UNION ALL
             SELECT 1, turn_index, {aggregates}, MAX(CASE WHEN agent_id IS NULL THEN input_tokens END),
-                   MIN(usage_at), MAX(usage_at), COUNT(usage_at) = COUNT(*), NULL
+                   MIN(usage_at), MAX(usage_at), COUNT(usage_at) = COUNT(*), NULL, NULL
             FROM filtered WHERE turn_index IN (SELECT turn_index FROM recent) GROUP BY turn_index
             ORDER BY row_kind, turn_index
             """;
@@ -853,12 +856,14 @@ public sealed class ChatStore
         if (total.Requests == 0)
             return new UsageTurnsResult(false, "No usage rows are recorded for this session." + clampNote,
                 take, null, Array.Empty<UsageTurnSnapshot>()) { Truncated = clamped };
-        var truncated = clamped || r.GetInt64(15) > take;
+        var unassigned = r.GetInt64(17);
+        var truncated = clamped || r.GetInt64(16) > take || unassigned > 0;
         var turns = new List<UsageTurnSnapshot>();
         while (r.Read())
             turns.Add(new UsageTurnSnapshot(r.GetInt64(1), ReadTotals(r, 2, credits),
-                r.IsDBNull(11) ? null : r.GetInt64(11), Str(r, 12), Str(r, 13), r.GetBoolean(14)));
+                r.IsDBNull(12) ? null : r.GetInt64(12), Str(r, 13), Str(r, 14), r.GetBoolean(15)));
         var note = truncated ? $"The newest {take} usage-bearing turns are returned; total covers all session requests." : null;
+        if (unassigned > 0) note = $"{(note is null ? "" : note + " ")}{unassigned} request(s) have no turn index and appear only in total.";
         return new UsageTurnsResult(true, note, take, total, turns) { Truncated = truncated };
     }
 
@@ -922,10 +927,10 @@ public sealed class ChatStore
             {
                 var totals = ReadTotals(r, 1, credits);
                 double? raw = credits ? ReadRawCredits(r, 9, totals.Requests) : null;
-                if (r.GetInt64(0) == 0) { main = totals; mainCredits = raw; peakInput = r.IsDBNull(12) ? null : r.GetInt64(12); }
+                if (r.GetInt64(0) == 0) { main = totals; mainCredits = raw; peakInput = r.IsDBNull(13) ? null : r.GetInt64(13); }
                 else { sub = totals; subCredits = raw; }
-                first = Earlier(first, Str(r, 10));
-                last = Later(last, Str(r, 11));
+                first = Earlier(first, Str(r, 11));
+                last = Later(last, Str(r, 12));
             }
         }
 
@@ -965,7 +970,7 @@ public sealed class ChatStore
             using var cmd = conn.CreateCommand();
             cmd.CommandText = $"""
                 SELECT turn_index, {aggregates}, MAX(CASE WHEN agent_id IS NULL THEN input_tokens END)
-                FROM assistant_usage_events WHERE session_id = $id GROUP BY turn_index ORDER BY turn_index LIMIT $n
+                    FROM assistant_usage_events WHERE session_id = $id AND turn_index IS NOT NULL GROUP BY turn_index ORDER BY turn_index LIMIT $n
                 """;
             cmd.Parameters.AddWithValue("$id", id);
             cmd.Parameters.AddWithValue("$n", Caps.MaxUsageTurns + 1);
@@ -973,11 +978,14 @@ public sealed class ChatStore
             while (r.Read())
             {
                 if (turns.Count == Caps.MaxUsageTurns) { truncated = true; break; }
-                turns.Add(new UsageTurnItem(r.GetInt64(0), ReadTotals(r, 1, credits), r.IsDBNull(10) ? null : r.GetInt64(10)));
+                turns.Add(new UsageTurnItem(r.GetInt64(0), ReadTotals(r, 1, credits), r.IsDBNull(11) ? null : r.GetInt64(11)));
             }
         }
 
-        return new UsageResult(id, true, null, total, main ?? EmptyTotals(credits), sub ?? EmptyTotals(credits), first, last, peakInput, lastInput, byModel, turns)
+        var unassigned = byTurn ? ScalarInt(conn, "SELECT COUNT(*) FROM assistant_usage_events WHERE session_id=$id AND turn_index IS NULL", id) : 0;
+        truncated |= unassigned > 0;
+        var note = unassigned > 0 ? $"{unassigned} request(s) have no turn index and appear only in session/model totals, not by_turn." : null;
+        return new UsageResult(id, true, note, total, main ?? EmptyTotals(credits), sub ?? EmptyTotals(credits), first, last, peakInput, lastInput, byModel, turns)
             { Truncated = truncated };
     }
 
@@ -1094,11 +1102,19 @@ public sealed class ChatStore
     /// </summary>
     private const string CreditsSum = "SUM(COALESCE(request_multiplier, 0))";
 
-    /// <summary>The nine aggregate columns read by <see cref="ReadTotals"/>; the ninth (credits) is NULL without the column.</summary>
+    /// <summary>The ten aggregate columns read by <see cref="ReadTotals"/>; the ninth (credits) is NULL without the column, the tenth counts incomplete requests.</summary>
     private static string UsageAggregates(bool credits) =>
-        "COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cache_read_tokens), 0), " +
-        "COALESCE(SUM(cache_write_tokens), 0), COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(total_nano_aiu), 0), COALESCE(SUM(duration_ms), 0), " +
-        (credits ? CreditsSum : "NULL");
+        $"COUNT(*), {RequiredSum("input_tokens")}, {RequiredSum("output_tokens")}, {RequiredSum("cache_read_tokens")}, " +
+        $"{RequiredSum("cache_write_tokens")}, COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(total_nano_aiu), 0), {RequiredSum("duration_ms")}, " +
+        (credits ? CreditsSum : "NULL") + $", {IncompleteSum}";
+
+    // Schema 10 permits NULL counters. Policy: a sum covers only requests that have the counter (SQL SUM skips NULL, nothing is
+    // zero-filled per request) and every total reports IncompleteRequests, the number of requests missing at least one counter.
+    // usage-breakdown goes further: its token sums are null (unavailable) when no request has the counter.
+    private static string RequiredSum(string column) => $"COALESCE(SUM({column}), 0)";
+
+    private const string IncompleteSum =
+        "COALESCE(SUM(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL OR duration_ms IS NULL THEN 1 ELSE 0 END), 0)";
 
     private static readonly string[] UsageColumns =
     {
@@ -1136,7 +1152,7 @@ public sealed class ChatStore
     {
         var requests = r.GetInt64(o);
         return new(requests, r.GetInt64(o + 1), r.GetInt64(o + 2), r.GetInt64(o + 3), r.GetInt64(o + 4), r.GetInt64(o + 5), r.GetInt64(o + 6),
-            credits ? ReadCredits(r, o + 8, requests) : null, r.GetInt64(o + 7));
+            credits ? ReadCredits(r, o + 8, requests) : null, r.GetInt64(o + 7), r.GetInt64(o + 9));
     }
 
     /// <summary>
@@ -1178,7 +1194,7 @@ public sealed class ChatStore
         }
         var t = new UsageTotals(Sum(a.Requests, b.Requests), Sum(a.InputTokens, b.InputTokens), Sum(a.OutputTokens, b.OutputTokens),
             Sum(a.CacheReadTokens, b.CacheReadTokens), Sum(a.CacheWriteTokens, b.CacheWriteTokens), Sum(a.ReasoningTokens, b.ReasoningTokens),
-            Sum(a.NanoAiu, b.NanoAiu), credits, Sum(a.DurationMs, b.DurationMs));
+            Sum(a.NanoAiu, b.NanoAiu), credits, Sum(a.DurationMs, b.DurationMs), Sum(a.IncompleteRequests, b.IncompleteRequests));
         saturated = s;
         return t;
     }

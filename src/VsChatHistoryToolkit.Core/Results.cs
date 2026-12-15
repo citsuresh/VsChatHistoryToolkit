@@ -8,6 +8,10 @@ public abstract record ToolResult(string Command)
     public bool Truncated { get; init; }
 }
 
+public sealed record SchemaColumn(string Name, string Type, bool NotNull, long PrimaryKey);
+public sealed record SchemaTable(string Name, IReadOnlyList<SchemaColumn> Columns);
+public sealed record SchemaResult(long? SchemaVersion, long UserVersion, IReadOnlyList<SchemaTable> Tables) : ToolResult("schema");
+
 public sealed record SearchHit(string? SessionId, string SourceType, string SourceId, string Snippet);
 
 public sealed record SearchResult(string Query, IReadOnlyList<string> Terms, int Limit, IReadOnlyList<SearchHit> Hits)
@@ -93,7 +97,8 @@ public sealed record UsageTotals(
     long ReasoningTokens,
     long NanoAiu,
     double? Credits,
-    long DurationMs);
+    long DurationMs,
+    long IncompleteRequests = 0);
 
 public sealed record UsageModelItem(string Model, UsageTotals Totals);
 
@@ -160,7 +165,8 @@ public sealed record UsageTopItem(
     long ReasoningTokens,
     long NanoAiu,
     double? Credits,
-    string? LastAt);
+    string? LastAt,
+    long IncompleteRequests = 0);
 
 /// <summary>Chats ranked by usage. From/To are the normalized UTC bounds that were applied (To is exclusive). Recorded is false when the store has no usable usage table.</summary>
 public sealed record UsageTopResult(string By, string? From, string? To, bool Recorded, string? Note, int Limit, IReadOnlyList<UsageTopItem> Sessions)
@@ -170,11 +176,11 @@ public sealed record UsageTopResult(string By, string? From, string? To, bool Re
 }
 
 public sealed record UsageBreakdownTotals(
-    long Requests, long NanoAiu, double? Credits, long InputTokens, long OutputTokens, long Chats);
+    long Requests, long NanoAiu, double? Credits, long? InputTokens, long? OutputTokens, long Chats, long IncompleteRequests = 0);
 
 public sealed record UsageBreakdownItem(
     string? Day, string? Repo, string? Model,
-    long Requests, long NanoAiu, double? Credits, long InputTokens, long OutputTokens, long Chats);
+    long Requests, long NanoAiu, double? Credits, long? InputTokens, long? OutputTokens, long Chats, long IncompleteRequests = 0);
 
 public sealed record UsageBreakdownResult(
     string? From, string? To, IReadOnlyList<string> GroupBy, bool Recorded, string? Note, int Limit,

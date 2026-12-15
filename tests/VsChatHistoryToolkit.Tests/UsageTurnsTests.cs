@@ -9,18 +9,83 @@ public class UsageTurnsTests
     private const string A = "synthetic-session-a";
     private const string B = "synthetic-session-b";
 
-    private static FixtureStore Store(bool withMultiplier = true, bool withId = true)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Schema10_unassigned_requests_stay_in_totals_without_inventing_a_turn(bool allUnassigned)
     {
-        var fx = new FixtureStore();
+        const string id = "11111111-1111-1111-1111-111111111111";
+        using var fx = new FixtureStore(schemaVersion: 10);
+        fx.AddSession(id, summary: null, repo: null, cwd: null, branch: null);
+        fx.AddUsageTable();
+        fx.AddUsage(id, 4, "1", 10, 2, multiplier: 0.33);
+        fx.AddUsage(id, 8, "1", 20, 3, multiplier: 1);
+        fx.Exec(allUnassigned ? "UPDATE assistant_usage_events SET turn_index=NULL" : "UPDATE assistant_usage_events SET turn_index=NULL WHERE turn_index=8");
+        var store = new ChatStore(fx.Paths);
+
+        var latest = store.UsageTurns(id, null);
+        var original = store.Usage(id, true);
+
+        Assert.Equal(2, latest.Total!.Requests);
+        Assert.Equal(30, latest.Total.InputTokens);
+        Assert.Equal(1.33, latest.Total.Credits);
+        Assert.Equal(original.Total, latest.Total);
+        Assert.True(latest.Truncated);
+        Assert.True(original.Truncated);
+        Assert.Contains("no turn index", latest.Note);
+        Assert.Contains("no turn index", original.Note);
+        Assert.Equal(allUnassigned ? Array.Empty<long>() : new long[] { 4 }, latest.ByTurn.Select(x => x.TurnIndex));
+        Assert.Equal(latest.ByTurn.Select(x => x.TurnIndex), original.ByTurn!.Select(x => x.TurnIndex));
+    }
+
+    [Theory]
+    [InlineData("input_tokens")]
+    [InlineData("output_tokens")]
+    [InlineData("cache_read_tokens")]
+    [InlineData("cache_write_tokens")]
+    [InlineData("duration_ms")]
+    public void Schema10_missing_required_counter_never_becomes_a_zero_or_partial_total(string column)
+    {
+        const string id = "11111111-1111-1111-1111-111111111111";
+        using var fx = new FixtureStore(schemaVersion: 10);
+        fx.AddSession(id, summary: null, repo: null, cwd: null, branch: null);
+        fx.AddUsageTable();
+        fx.AddUsage(id, 4, "1", 10, 2);
+        fx.AddUsage(id, 8, "1", 20, 3);
+        fx.Exec($"UPDATE assistant_usage_events SET {column}=NULL WHERE turn_index=8");
+        var store = new ChatStore(fx.Paths);
+        var turns = store.UsageTurns(id, null);
+        var usage = store.Usage(id, true);
+        var stats = store.Stats().Usage!;
+        // Partial policy: one of two requests lacks the counter; it is counted, never reported as a complete zero-filled total.
+        Assert.Equal(2, turns.Total!.Requests);
+        Assert.Equal(1, turns.Total.IncompleteRequests);
+        Assert.Equal(1, usage.Total!.IncompleteRequests);
+        Assert.Equal(1, stats.Total.IncompleteRequests);
+        Assert.Equal(1, turns.ByTurn.Count(x => x.Totals.IncompleteRequests == 1));
+        Assert.Equal(1, turns.ByTurn.Count(x => x.Totals.IncompleteRequests == 0));
+        var known = column switch { "input_tokens" => turns.Total.InputTokens, "output_tokens" => turns.Total.OutputTokens, _ => -1L };
+        if (known >= 0) Assert.Equal(column == "input_tokens" ? 10 : 2, known); // sum of the request that has the counter
+        Assert.Equal(1, store.UsageTop(null, null, "tokens", 1).Sessions[0].IncompleteRequests);
+        var breakdown = store.UsageBreakdown(null, null, null, null, "day", 1);
+        Assert.Equal(2, breakdown.Total!.Requests);
+        Assert.Equal(column is "input_tokens" or "output_tokens" ? 1 : 0, breakdown.Total.IncompleteRequests);
+    }
+
+    private static FixtureStore Store(bool withMultiplier = true, bool withId = true, int schemaVersion = 8)
+    {
+        var fx = new FixtureStore(schemaVersion: schemaVersion);
         fx.AddSession(A);
         fx.AddUsageTable(withMultiplier: withMultiplier, withId: withId);
         return fx;
     }
 
-    [Fact]
-    public void Latest_twenty_work_after_100_turns_preserve_gaps_and_leave_default_usage_unchanged()
+    [Theory]
+    [InlineData(8)]
+    [InlineData(10)]
+    public void Latest_twenty_work_after_100_turns_preserve_gaps_and_leave_default_usage_unchanged(int version)
     {
-        using var fx = Store();
+        using var fx = Store(schemaVersion: version);
         fx.Exec("""
             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 164)
             INSERT INTO assistant_usage_events(session_id, turn_index, model, input_tokens, output_tokens,

@@ -8,7 +8,7 @@ Read-only search over Visual Studio Copilot Chat history stored on your machine,
 
 `%LOCALAPPDATA%\Microsoft\VisualStudio\CopilotCli\`
 
-- `session-store.db` (SQLite, WAL, schema version 8): sessions, turns, checkpoints, the per-request `assistant_usage_events` table (token counts and cost, used by `usage`, `usage-top`, `activity` and `stats`), the `session_files` table (files edited or created in each chat, used by `files`), and the `search_index` FTS5 table.
+- `session-store.db` (SQLite, WAL, schema version 8 or 10; any other version fails closed with `schema_mismatch`): sessions, turns, checkpoints, the per-request `assistant_usage_events` table (token counts and cost, used by `usage`, `usage-top`, `activity` and `stats`), the `session_files` table (files edited or created in each chat, used by `files`), and the `search_index` FTS5 table.
 - `session-state\<session-id>\workspace.yaml` (chat title) and `events.jsonl` (solution name; `events` and `rollup` read bounded event metadata, and `doctor` reads only its size).
 
 Reads open the database with `mode=ro` plus `PRAGMA query_only=ON`, so they work while Visual Studio is running and still see rows that are only in the WAL. The database is never copied and never opened `immutable`. If the schema version (the `schema_version` table) is not 8, every command stops with an error naming the version found.
