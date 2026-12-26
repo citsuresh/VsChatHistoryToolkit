@@ -273,7 +273,8 @@ public sealed class SessionRenamer
         cmd.CommandText = "SELECT summary, (SELECT MAX(timestamp) FROM turns WHERE session_id = $id) FROM sessions WHERE id = $id";
         cmd.Parameters.AddWithValue("$id", id);
         using var r = cmd.ExecuteReader();
-        if (!r.Read()) throw new ToolkitException(ErrorKind.NotFound, $"No database row for session '{id}'.");
+        if (!r.Read()) throw new ToolkitException(ErrorKind.NotFound,
+            $"No database row for session '{id}', so it cannot be renamed here; rename it in Visual Studio.");
         return (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1));
     }
 

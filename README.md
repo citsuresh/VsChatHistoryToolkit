@@ -2,16 +2,16 @@
 
 Read-only search over Visual Studio Copilot Chat history stored on your machine, plus safe session renaming. A .NET library and `chathistory` CLI with capped JSON output, built for Copilot skills.
 
-> **Coverage: `session-store.db` only.** Every result says so (`"coverage": "session-store.db only"`). The Visual Studio chat pane can list more chats than the database holds; this toolkit cannot see those.
+> **Coverage.** Every result says what it read in `coverage`. Search and reading commands cover `session-store.db` and chats that exist only in `session-state` folders; usage, statistics, `files` and `rename` cover the database only. The Visual Studio chat pane can still list chats that are in neither.
 
 ## What it reads
 
 `%LOCALAPPDATA%\Microsoft\VisualStudio\CopilotCli\`
 
 - `session-store.db` (SQLite, WAL, schema version 8 or 10; any other version fails closed with `schema_mismatch`): sessions, turns, checkpoints, the per-request `assistant_usage_events` table (token counts and cost, used by `usage`, `usage-top`, `activity` and `stats`), the `session_files` table (files edited or created in each chat, used by `files`), and the `search_index` FTS5 table.
-- `session-state\<session-id>\workspace.yaml` (chat title) and `events.jsonl` (solution name; `events` and `rollup` read bounded event metadata, and `doctor` reads only its size).
+- `session-state\<session-id>\`: `workspace.yaml` (chat title), `events.jsonl` (solution name, event metadata, and the messages of chats the database lacks) and `checkpoints\`. See "Session-state folders" in `docs/CLI_CONTRACT.md`.
 
-Reads open the database with `mode=ro` plus `PRAGMA query_only=ON`, so they work while Visual Studio is running and still see rows that are only in the WAL. The database is never copied and never opened `immutable`. If the schema version (the `schema_version` table) is not 8, every command stops with an error naming the version found.
+Reads open the database with `mode=ro` plus `PRAGMA query_only=ON`, so they work while Visual Studio is running and still see rows that are only in the WAL. The database is never copied and never opened `immutable`. If the schema version (the `schema_version` table) is not 8 or 10, database-only commands stop with an error naming the version found.
 
 `rename` and `undo-rename` are the only commands that write, and only for one session (exact id): the `name:` and `user_named:` lines of its `workspace.yaml`, and its `sessions.summary`.
 

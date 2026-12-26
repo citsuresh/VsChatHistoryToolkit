@@ -193,6 +193,8 @@ public static class TextFormatter
                 break;
         }
 
+        if (result.Source is not null) Line(sb, $"source: {result.Source}");
+        if (result.Warning is not null) Line(sb, $"warning: {result.Warning}");
         Line(sb,$"coverage: {result.Coverage}{(result.Truncated ? "   (output truncated)" : "")}");
         if (result is ChangeResult change) Line(sb,change.Note);
         return sb.ToString().TrimEnd();

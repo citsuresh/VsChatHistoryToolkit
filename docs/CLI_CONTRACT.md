@@ -9,7 +9,8 @@ Property names are `snake_case`; null properties are omitted.
 { "ok": true, "command": "search", "coverage": "session-store.db only", "truncated": false, "...": "..." }
 ```
 
-- `coverage` is always `"session-store.db only"`.
+- `coverage` is `"session-store.db only"`, or `"session-store.db and session-state folders"` when folder data contributed to the result (see "Session-state folders").
+- `source` (`db`, `folder` or `both`), `warning` and `unindexed_chats` appear when they apply.
 - `truncated` is `true` when any row cap, character cap or the total character budget cut something. Per-item `truncated` flags exist on turns.
 
 ## Errors
@@ -24,7 +25,7 @@ JSON mode: printed to stdout. `--text` mode: printed to stderr as `error (<code>
 | --- | --- | --- |
 | 0 | | success |
 | 1 | `usage` | bad arguments, bad id shape, empty or over-long title, no searchable words |
-| 2 | `not_found` | no such session row, no session folder or `workspace.yaml`, nothing to undo |
+| 2 | `not_found` | no such chat (neither a row nor a chat folder), a command that needs a database row and there is none, no `workspace.yaml` to rename, nothing to undo |
 | 3 | `store_unavailable`, `schema_mismatch` | database missing or cannot be opened; the schema version is not 8 or 10 (the `schema_version` table must hold exactly one row, and its version is read; `PRAGMA user_version` is used only when that table does not exist; the message names the found version and where it came from) |
 | 4 | `refused` | session looks active or recently used (no `--force`); undo target changed since the rename; `workspace.yaml` not valid UTF-8 |
 | 5 | `write_failed` | database locked, log not writable, YAML replace failed, or commit failed. The message states what state was left |
@@ -64,6 +65,19 @@ JSON mode: printed to stdout. `--text` mode: printed to stderr as `error (<code>
 | `rollup` event types, tools, skills, permission kinds, compaction triggers / top chats by compactions | 25 each / 5 |
 
 Every character cap cuts the text to that many characters and appends one ellipsis character when it cuts, so a capped string can be one character longer than the cap. Caller values above a maximum are clamped and `truncated` is set. Whole chats are never printed.
+
+## Session-state folders
+
+Newer Visual Studio builds may not write new chats to `session-store.db`. `search`, `sessions`, `show`, `turns`, `checkpoints`, `events`, `rollup` and `doctor` therefore also read `session-state\<id>`.
+
+- A chat folder has a `workspace.yaml` or an `events.jsonl`. Names starting with `.`, the `files` folder and reparse points are ignored.
+- A turn is a `user.message` without `agentId`; the reply is the last non-empty `assistant.message` without `agentId` before the next turn. Subagent messages are not returned or searched.
+- A chat with a row is read from the database, unless its log changed after the last stored turn and has more turns (`source` is then `both`). Search also covers its checkpoint files that the database does not have.
+- Folder checkpoints come from `checkpoints\index.md` (titles) and `checkpoints\NNN-*.md`.
+- Folder search matches all terms as whole words in one message or checkpoint, newest chats first, at most 3 hits per chat. It stops after 30 s or when the hit limit is filled; `chats_skipped` counts the chats not searched. Folder hits carry `turn_index` and `source`.
+- A log is read up to 512 MiB, 8 MiB per line. Malformed and unknown lines are skipped; a cap sets `truncated`, and a log with no recognised event sets `warning`.
+- A missing or unsupported database is replaced by the folders, with a `warning`, when chat folders exist; otherwise the command fails as before.
+- `usage`, `usage-turns`, `usage-top`, `usage-breakdown`, `activity`, `stats`, `files` and `rename` still need a database row. Aggregates report `unindexed_chats`, the number of chats they leave out.
 
 ## Commands
 

@@ -9,7 +9,7 @@ public sealed record CliEnvironment(string? Root = null, string? LogDir = null, 
 public static class CliRunner
 {
     public const string Usage = """
-        chathistory - search Visual Studio Copilot Chat history (session-store.db only)
+        chathistory - search Visual Studio Copilot Chat history (session-store.db and session-state folders)
 
         Commands (JSON by default, --text for humans):
           search <terms...> [--limit N]
@@ -48,7 +48,8 @@ public static class CliRunner
                 return parsed.Command is null && !parsed.Flag("help") ? ExitCodes.Usage : ExitCodes.Ok;
             }
 
-            var result = Dispatch(parsed, env ?? new CliEnvironment());
+            var environment = env ?? new CliEnvironment();
+            var result = NoteUnindexedChats(parsed, environment, Dispatch(parsed, environment));
             stdout.WriteLine(parsed.Flag("text") ? TextFormatter.Format(result) : JsonOut.Serialize(result));
             return ExitCodes.Ok;
         }
@@ -81,10 +82,28 @@ public static class CliRunner
         return exit;
     }
 
-    private static ToolResult Dispatch(ParsedArgs a, CliEnvironment env)
+    private static StorePaths Paths(ParsedArgs a, CliEnvironment env)
     {
         var root = a.Option("root") ?? env.Root ?? Environment.GetEnvironmentVariable("VSCHATHISTORY_ROOT");
-        var paths = root is null ? StorePaths.Default() : new StorePaths(root);
+        return root is null ? StorePaths.Default() : new StorePaths(root);
+    }
+
+    private static ToolResult NoteUnindexedChats(ParsedArgs a, CliEnvironment env, ToolResult result)
+    {
+        var databaseOnly = a.Command is "stats" or "activity" or "usage-top" or "usage-breakdown"
+            || (a.Command == "files" && a.Option("path") is not null);
+        if (!databaseOnly) return result;
+        var count = new ChatStore(Paths(a, env), env.Clock).CountUnindexedChats();
+        return count == 0 ? result : result with
+        {
+            UnindexedChats = count,
+            Warning = $"{count} chat(s) exist only as session-state folders and are not included in this result.",
+        };
+    }
+
+    private static ToolResult Dispatch(ParsedArgs a, CliEnvironment env)
+    {
+        var paths = Paths(a, env);
         var store = new ChatStore(paths, env.Clock);
 
         switch (a.Command)

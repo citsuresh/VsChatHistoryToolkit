@@ -16,6 +16,7 @@ Ideas found by surveying `session-store.db` and the `events.jsonl` logs (field n
 - **Event logs:** about 1 GB in total, largest 64 MB. A full `events` scan of the largest took 4.5 s with the 128 MiB cap.
 
 ## Ideas not built
+- **Folder-only chats:** usage and credits from `usage_record` events (their relation to the chat footer is unverified), files touched, renaming, and subagent messages.
 - **`doctor` extras:** chats whose log has no session-end event (crashed or still running), duplicates in `session_files`.
 
 ## Out of scope for now

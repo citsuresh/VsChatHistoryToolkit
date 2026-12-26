@@ -4,6 +4,12 @@ namespace VsChatHistoryToolkit;
 public static class Caps
 {
     public const string Coverage = "session-store.db only";
+    public const string FolderCoverage = "session-store.db and session-state folders";
+
+    public const int FolderScanMaxSeconds = 30;
+    public const int FolderHitsPerChat = 3;
+    public const long SessionLogMaxBytes = 512L * 1024 * 1024;
+    public const int SessionLogMaxLineBytes = 8 * 1024 * 1024;
 
     public const int DefaultLimit = 20;
     public const int MaxLimit = 100;
@@ -32,7 +38,7 @@ public static class Caps
 
     public const int DoctorLargestFiles = 10;
 
-    public const int EventsMaxBytes = 128 * 1024 * 1024;   // the largest real log seen was 64 MB; session-end events sit at the end of a file
+    public const int EventsMaxBytes = 128 * 1024 * 1024;   // the largest real log seen was 132 MB (just under); session-end events sit at the end of a file
     public const int EventsMaxLines = 500_000;
     public const int EventsMaxLineBytes = 1_000_000;
     public const int EventsTop = 25;

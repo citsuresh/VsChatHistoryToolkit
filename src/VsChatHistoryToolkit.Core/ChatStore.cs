@@ -3,8 +3,8 @@ using Microsoft.Data.Sqlite;
 
 namespace VsChatHistoryToolkit;
 
-/// <summary>Read-only queries over session-store.db. Every method opens its own read-only connection and returns capped results.</summary>
-public sealed class ChatStore
+/// <summary>Read-only queries over the chat history. Every method opens its own read-only connection and returns capped results.</summary>
+public sealed partial class ChatStore
 {
     private readonly StorePaths _paths;
     private readonly Func<DateTimeOffset>? _clock;
@@ -30,80 +30,8 @@ public sealed class ChatStore
 
     public sealed record SessionQuery(string? Repo, string? Cwd, string? Branch, string? From, string? To, int? Limit);
 
-    public SearchResult Search(string terms, int? limit)
+    private ShowResult ShowDb(SqliteConnection conn, string id)
     {
-        var take = Caps.ClampLimit(limit, out var clamped);
-        var tokens = FtsQuery.Tokenize(terms ?? "", out var tokensCut);
-        if (tokens.Count == 0)
-            throw new ToolkitException(ErrorKind.Usage, "Search needs at least one word or number to look for.");
-
-        using var conn = Open();
-        var match = FtsQuery.ToMatch(tokens);
-        var rows = QuerySnippets(conn, match, take + 1);
-
-        var truncated = clamped || tokensCut || rows.Count > take;
-        var hits = new List<SearchHit>();
-        foreach (var (snippet, sessionId, sourceType, sourceId) in rows.Take(take))
-        {
-            var text = TextUtil.Cap(TextUtil.Collapse(snippet), Caps.SnippetChars, out var cut);
-            truncated |= cut;
-            hits.Add(new SearchHit(string.IsNullOrEmpty(sessionId) ? null : sessionId, sourceType, sourceId, text));
-        }
-
-        return new SearchResult(terms!, tokens, take, hits) { Truncated = truncated };
-    }
-
-    public SessionsResult Sessions(SessionQuery q)
-    {
-        var take = Caps.ClampLimit(q.Limit, out var clamped);
-        var from = NormalizeBound(q.From, "--from", endOfDay: false);
-        var to = NormalizeBound(q.To, "--to", endOfDay: true);
-
-        using var conn = Open();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            WITH t AS (
-                SELECT session_id, MAX(timestamp) AS last_ts, COUNT(*) AS n FROM turns GROUP BY session_id
-            )
-            SELECT s.id, s.summary, s.repository, s.cwd, s.branch, s.created_at, t.last_ts, COALESCE(t.n, 0)
-            FROM sessions s LEFT JOIN t ON t.session_id = s.id
-            WHERE ($repo IS NULL OR s.repository LIKE $repo ESCAPE '\')
-              AND ($cwd IS NULL OR s.cwd LIKE $cwd ESCAPE '\')
-              AND ($branch IS NULL OR s.branch LIKE $branch ESCAPE '\')
-              AND ($from IS NULL OR COALESCE(t.last_ts, s.created_at) >= $from)
-              AND ($to IS NULL OR COALESCE(t.last_ts, s.created_at) < $to)
-            ORDER BY COALESCE(t.last_ts, s.created_at) DESC
-            LIMIT $limit
-            """;
-        cmd.Parameters.AddWithValue("$repo", Contains(q.Repo));
-        cmd.Parameters.AddWithValue("$cwd", Contains(q.Cwd));
-        cmd.Parameters.AddWithValue("$branch", Contains(q.Branch));
-        cmd.Parameters.AddWithValue("$from", (object?)from ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$to", (object?)to ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$limit", take + 1);
-
-        var list = new List<SessionSummary>();
-        var truncated = clamped;
-        using (var r = cmd.ExecuteReader())
-        {
-            while (r.Read())
-            {
-                if (list.Count == take) { truncated = true; break; }
-                var id = r.GetString(0);
-                var (title, source, cut) = ResolveTitle(id, Str(r, 1));
-                truncated |= cut;
-                list.Add(new SessionSummary(id, title, source, Str(r, 2), Str(r, 3), Str(r, 4), Str(r, 5), Str(r, 6), r.GetInt32(7)));
-            }
-        }
-
-        return new SessionsResult(take, list) { Truncated = truncated };
-    }
-
-    public ShowResult Show(string id)
-    {
-        StorePaths.ValidateSessionId(id);
-        using var conn = Open();
-
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT s.id, s.summary, s.repository, s.cwd, s.branch, s.host_type, s.created_at,
@@ -161,9 +89,8 @@ public sealed class ChatStore
         { Truncated = truncated };
     }
 
-    public TurnsResult Turns(string id, int? index, (int From, int To)? range, int? maxChars)
+    private static (int A, int B, int PerField, bool Clamped) TurnWindow(int? index, (int From, int To)? range, int? maxChars)
     {
-        StorePaths.ValidateSessionId(id);
         if (index is not null && range is not null)
             throw new ToolkitException(ErrorKind.Usage, "Use either --index or --range, not both.");
 
@@ -176,10 +103,11 @@ public sealed class ChatStore
         else { a = 0; b = Caps.MaxTurnsPerCall - 1; }
         if (a < 0 || b < a) throw new ToolkitException(ErrorKind.Usage, "Turn indexes must be zero or greater and the range must run upwards.");
         if ((long)b - a + 1 > Caps.MaxTurnsPerCall) { b = (int)Math.Min((long)a + Caps.MaxTurnsPerCall - 1, int.MaxValue); truncated = true; }
+        return (a, b, perField, truncated);
+    }
 
-        using var conn = Open();
-        EnsureSessionExists(conn, id);
-
+    private TurnsResult TurnsDb(SqliteConnection conn, string id, int a, int b, int perField, bool truncated)
+    {
         var total = ScalarInt(conn, "SELECT COUNT(*) FROM turns WHERE session_id = $id", id);
 
         using var cmd = conn.CreateCommand();
@@ -210,12 +138,8 @@ public sealed class ChatStore
         return new TurnsResult(id, total, items) { Truncated = truncated };
     }
 
-    public CheckpointsResult Checkpoints(string id, bool full)
+    private CheckpointsResult CheckpointsDb(SqliteConnection conn, string id, bool full)
     {
-        StorePaths.ValidateSessionId(id);
-        using var conn = Open();
-        EnsureSessionExists(conn, id);
-
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT checkpoint_number, title, overview, history, work_done, technical_details, important_files, next_steps, created_at
@@ -458,14 +382,6 @@ public sealed class ChatStore
             r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8), r.GetInt64(9), r.GetInt64(10));
 
     /// <summary>Returns a bounded summary of selected event metadata for one session.</summary>
-    public EventsResult Events(string id)
-    {
-        StorePaths.ValidateSessionId(id);
-        using var conn = Open();
-        EnsureSessionExists(conn, id);
-        return EventsSummaryScanner.Scan(id, _paths.EventsPath(id));
-    }
-
     /// <summary>
     /// Combines the events summaries of the most recent chats (chosen like sessions: filtered on the session end,
     /// newest first). Scans run one after another under a total time and byte budget; once a budget would be
@@ -476,31 +392,10 @@ public sealed class ChatStore
         var take = Caps.ClampLimit(limit, out var clamped);
         var fromBound = NormalizeBound(from, "--from", endOfDay: false);
         var toBound = NormalizeBound(to, "--to", endOfDay: true);
+        var chosen = Sessions(new(null, null, null, from, to, take), titles: false, out var more);
+        var ids = chosen.Sessions.Select(s => s.Id).ToList();
+        var truncated = clamped || more;
         var elapsed = StartTimer();
-
-        var ids = new List<string>();
-        var truncated = clamped;
-        using (var conn = Open())
-        using (var cmd = conn.CreateCommand())
-        {
-            cmd.CommandText = """
-                WITH t AS (SELECT session_id, MAX(timestamp) AS last_ts FROM turns GROUP BY session_id)
-                SELECT s.id FROM sessions s LEFT JOIN t ON t.session_id = s.id
-                WHERE ($from IS NULL OR COALESCE(t.last_ts, s.created_at) >= $from)
-                  AND ($to IS NULL OR COALESCE(t.last_ts, s.created_at) < $to)
-                ORDER BY COALESCE(t.last_ts, s.created_at) DESC, s.id
-                LIMIT $limit
-                """;
-            cmd.Parameters.AddWithValue("$from", (object?)fromBound ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$to", (object?)toBound ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("$limit", take + 1);
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
-            {
-                if (ids.Count == take) { truncated = true; break; }
-                ids.Add(r.GetString(0));
-            }
-        }
 
         var budget = TimeSpan.FromSeconds(Caps.RollupMaxSeconds);
         long scanned = 0, skipped = 0, withoutLog = 0, incomplete = 0, withoutShutdown = 0, bytesUsed = 0;
@@ -600,7 +495,12 @@ public sealed class ChatStore
         var compactions = new RollupCompactions(compactionCount, byTrigger, Median(pre), pre.Count == 0 ? null : pre.Max(), Median(tokensRemoved));
         return new RollupResult(fromBound, toBound, take, ids.Count, scanned, skipped, withoutLog, incomplete, withoutShutdown, bytesUsed,
             eventCounts, tools, skills, kinds, aborts, subagents, compactions,
-            new RollupShutdownTotals(premium, nanoAiu, added, removed), topChats) { Truncated = truncated || saturated };
+            new RollupShutdownTotals(premium, nanoAiu, added, removed), topChats)
+        {
+            Truncated = truncated || saturated,
+            Coverage = chosen.Sessions.Any(s => s.Source == "folder") ? Caps.FolderCoverage : Caps.Coverage,
+            Warning = chosen.Warning,
+        };
     }
 
     /// <summary>Returns a function giving the time since this call: from the injected clock, or a stopwatch.</summary>
@@ -725,20 +625,22 @@ public sealed class ChatStore
     /// </summary>
     public DoctorResult Doctor()
     {
-        using var conn = Open();
+        var chats = FolderChats(out _);
+        using var conn = TryOpen(chats.Count > 0, out var warning);
         var truncated = false;
 
         var rows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var cmd = conn.CreateCommand())
+        if (conn is not null)
         {
+            using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT id FROM sessions";
             using var r = cmd.ExecuteReader();
             while (r.Read()) if (Str(r, 0) is { } id) rows.Add(id);
         }
-        var sessionRows = ScalarInt(conn, "SELECT COUNT(*) FROM sessions", null);
-        var withoutTurns = ScalarInt(conn,
+        var sessionRows = conn is null ? 0 : ScalarInt(conn, "SELECT COUNT(*) FROM sessions", null);
+        var withoutTurns = conn is null ? 0 : ScalarInt(conn,
             "SELECT COUNT(*) FROM sessions s WHERE NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id)", null);
-        int? withoutUsage = UsageTableReady(conn)
+        int? withoutUsage = conn is not null && UsageTableReady(conn)
             ? ScalarInt(conn, "SELECT COUNT(*) FROM sessions s WHERE NOT EXISTS (SELECT 1 FROM assistant_usage_events u WHERE u.session_id = s.id)", null)
             : null;
 
@@ -750,7 +652,7 @@ public sealed class ChatStore
         var listed = true;
         if (present)
         {
-            try { folders.AddRange(ListDirectories(dir).Select(Path.GetFileName).OfType<string>()); }
+            try { folders.AddRange(ListDirectories(dir).Select(Path.GetFileName).OfType<string>().Where(n => !SessionCatalog.IsNonChatFolder(n))); }
             catch (IOException) { listed = false; }
             catch (UnauthorizedAccessException) { listed = false; }
             if (!listed) { folders.Clear(); truncated = true; }
@@ -778,10 +680,17 @@ public sealed class ChatStore
         var rowsSample = Sample(rowsWithoutFolder, Caps.StatsTop, ref truncated);
         var foldersSample = Sample(foldersWithoutRow, Caps.StatsTop, ref truncated);
 
+        var unindexed = chats.Count(c => c.HasLog && !rows.Contains(c.Id));
         return new DoctorResult(sessionRows, present, listed,
             listed ? folders.Count : null, listed ? rowsWithoutFolder.Count : null, rowsSample,
             listed ? foldersWithoutRow.Count : null, foldersSample, withoutTurns, withoutUsage, largest)
-        { Truncated = truncated };
+        {
+            Truncated = truncated,
+            UnindexedChats = unindexed > 0 ? unindexed : null,
+            Warning = warning ?? (unindexed > 0
+                ? $"{unindexed} chat(s) have no row in session-store.db; it is incomplete on this machine."
+                : null),
+        };
     }
 
     private static List<string> Sample(List<string> all, int max, ref bool truncated)
@@ -1265,10 +1174,11 @@ public sealed class ChatStore
 
     private SqliteConnection Open() => StoreConnection.OpenReadOnly(_paths);
 
-    private static ToolkitException NotFound(string id) =>
-        new(ErrorKind.NotFound, $"No session with id '{id}' in session-store.db.");
+    private ToolkitException NotFound(string id) =>
+        new(ErrorKind.NotFound, $"No session with id '{id}' in session-store.db." +
+            (SessionCatalog.Get(_paths, id) is null ? "" : " It exists only as a session-state folder, which this command does not read."));
 
-    private static void EnsureSessionExists(SqliteConnection conn, string id)
+    private void EnsureSessionExists(SqliteConnection conn, string id)
     {
         if (ScalarInt(conn, "SELECT COUNT(*) FROM sessions WHERE id = $id", id) == 0) throw NotFound(id);
     }

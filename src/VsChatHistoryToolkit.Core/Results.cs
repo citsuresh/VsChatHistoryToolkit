@@ -4,20 +4,32 @@ namespace VsChatHistoryToolkit;
 public abstract record ToolResult(string Command)
 {
     public bool Ok => true;
-    public string Coverage => Caps.Coverage;
+    public string Coverage { get; init; } = Caps.Coverage;
     public bool Truncated { get; init; }
+    /// <summary>For a single chat: "db", "folder" or "both".</summary>
+    public string? Source { get; init; }
+    public string? Warning { get; init; }
+    /// <summary>Chats that have a log but no database row.</summary>
+    public int? UnindexedChats { get; init; }
 }
 
 public sealed record SchemaColumn(string Name, string Type, bool NotNull, long PrimaryKey);
 public sealed record SchemaTable(string Name, IReadOnlyList<SchemaColumn> Columns);
 public sealed record SchemaResult(long? SchemaVersion, long UserVersion, IReadOnlyList<SchemaTable> Tables) : ToolResult("schema");
 
-public sealed record SearchHit(string? SessionId, string SourceType, string SourceId, string Snippet);
+public sealed record SearchHit(string? SessionId, string SourceType, string SourceId, string Snippet)
+{
+    /// <summary>Set for hits found in a folder, where it is the index to pass to turns.</summary>
+    public int? TurnIndex { get; init; }
+    public string? Source { get; init; }
+}
 
 public sealed record SearchResult(string Query, IReadOnlyList<string> Terms, int Limit, IReadOnlyList<SearchHit> Hits)
     : ToolResult("search")
 {
     public int Count => Hits.Count;
+    /// <summary>Folder chats not scanned because the limit or time budget was reached.</summary>
+    public int? ChatsSkipped { get; init; }
 }
 
 public sealed record SessionSummary(
@@ -29,7 +41,10 @@ public sealed record SessionSummary(
     string? Branch,
     string? Start,
     string? End,
-    int TurnCount);
+    int TurnCount)
+{
+    public string? Source { get; init; }
+}
 
 public sealed record SessionsResult(int Limit, IReadOnlyList<SessionSummary> Sessions) : ToolResult("sessions")
 {

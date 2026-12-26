@@ -17,3 +17,9 @@
 - **Decision:** Accept history schema 8 and 10 only (shape-checked for 10); add metadata-only `schema` command; NULL counters yield partial sums plus `incomplete_requests` instead of zeros or a failed command.
 - **Rationale:** The live store moved to schema 10, which allows NULL turn indices, counters and durations. Failing a whole all-history query for a few incomplete rows hides valid data, and zero-filling would misstate it.
 - **Alternatives considered:** Failing closed on any NULL counter (rejected: 3 of 52k requests broke `stats`); making every token field nullable (rejected: wider contract break; only `usage-breakdown` uses null for a fully missing counter).
+
+## 2026-12-15 - Fall back to session-state folders for chats the database lacks
+
+- **Decision:** Search and reading commands merge `session-store.db` with `session-state` folders, streaming the logs on each call. The database wins unless the log has more turns. Usage, statistics, files and rename stay database-only and report `unindexed_chats`.
+- **Rationale:** A Visual Studio update stopped adding new chats to the database, so they could not be found. Turns are `user.message` events without `agentId`, which matched the stored turns of the indexed chats.
+- **Alternatives considered:** A cache or index of our own (rejected for now: more state to keep correct, and a scan is fast enough); estimating credits from `usage_record` events (rejected: not verified against the chat footer).
