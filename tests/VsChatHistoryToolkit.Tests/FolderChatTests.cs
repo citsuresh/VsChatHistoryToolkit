@@ -236,7 +236,7 @@ public sealed class FolderChatTests
     }
 
     [Fact]
-    public void Database_only_commands_say_what_they_leave_out()
+    public void Stats_and_usage_include_folder_only_chats()
     {
         using var fx = new FixtureStore(10);
         fx.AddIdleSession(Indexed);
@@ -244,10 +244,12 @@ public sealed class FolderChatTests
         var stdout = new StringWriter();
 
         var exit = Cli.CliRunner.Run(new[] { "stats" }, stdout, new StringWriter(), new(fx.Root, fx.LogDir));
-        var usage = Assert.Throws<ToolkitException>(() => new ChatStore(fx.Paths).Usage(Folder, false));
+        var usage = new ChatStore(fx.Paths).Usage(Folder, false);
 
         Assert.Equal(0, exit);
-        Assert.Equal(1, JsonDocument.Parse(stdout.ToString()).RootElement.GetProperty("unindexed_chats").GetInt32());
-        Assert.Contains("session-state folder", usage.Message);
+        var root = JsonDocument.Parse(stdout.ToString()).RootElement;
+        Assert.Equal(2, root.GetProperty("total_sessions").GetInt32());
+        Assert.Equal(Caps.FolderCoverage, root.GetProperty("coverage").GetString());
+        Assert.False(usage.Recorded);
     }
 }

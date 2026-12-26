@@ -70,6 +70,8 @@ public static class TextFormatter
                     Line(sb,$"    total: {UsageLine(u.Total)}");
                     foreach (var m in u.ByModel) Line(sb,$"    model {m.Model}: {UsageLine(m.Totals)}");
                     foreach (var m in u.ByMonth) Line(sb,$"    month {m.Month}: {UsageLine(m.Totals)}");
+                    if (u.Note is not null) Line(sb,$"    {u.Note}");
+                    AppendExtras(sb, u.Compaction, u.Unattributed);
                 }
                 break;
             case UsageResult s:
@@ -82,6 +84,8 @@ public static class TextFormatter
                 Line(sb,$"  main prompt size: peak {Num(s.PeakInputTokens)}, last {Num(s.LastInputTokens)} input tokens");
                 foreach (var m in s.ByModel) Line(sb,$"  model {m.Model}: {UsageLine(m.Totals)}");
                 foreach (var t in s.ByTurn ?? Array.Empty<UsageTurnItem>()) Line(sb,$"  turn {t.TurnIndex}: {UsageLine(t.Totals)}, main peak in {Num(t.PeakInputTokens)}");
+                if (s.Note is not null) Line(sb,$"  {s.Note}");
+                AppendExtras(sb, s.Compaction, s.Unattributed);
                 Line(sb,"  (nano_aiu is the stored cost unit; input tokens count the re-sent context on every request)");
                 if (s.Total!.Credits is not null) Line(sb, CreditsNote);
                 break;
@@ -89,6 +93,7 @@ public static class TextFormatter
                 Line(sb,$"usage-turns: {s.Count} turn(s), newest {s.Limit}, ascending turn_index");
                 if (s.Note is not null) Line(sb,$"  {s.Note}");
                 if (s.Total is { } totalUsage) Line(sb,$"  total (all session requests): {UsageLine(totalUsage)}");
+                AppendExtras(sb, s.Compaction, s.Unattributed);
                 foreach (var t in s.ByTurn)
                     Line(sb,$"  turn {t.TurnIndex}: {UsageLine(t.Totals)}, main peak in {Num(t.PeakInputTokens)}, first {t.FirstAt ?? "-"}, last {t.LastAt ?? "-"}, timestamps complete {t.TimestampsComplete.ToString().ToLowerInvariant()}");
                 break;
@@ -97,7 +102,10 @@ public static class TextFormatter
                 if (!s.Recorded) { Line(sb,$"  {s.Note}"); break; }
                 if (s.Note is not null) Line(sb,$"  {s.Note}");
                 foreach (var x in s.Sessions)
+                {
                     Line(sb,$"  {x.SessionId}  {x.LastAt ?? "?"}  {x.Requests} requests, in {x.InputTokens} (cache read {x.CacheReadTokens}), out {x.OutputTokens}, reasoning {x.ReasoningTokens}, nano_aiu {x.NanoAiu}{Credits(x.Credits)}  {x.Title ?? "(no title)"}");
+                    AppendExtras(sb, x.Compaction, x.Unattributed);
+                }
                 Line(sb,"  (nano_aiu is the stored cost unit; input tokens count the re-sent context on every request)");
                 if (s.Sessions.Any(x => x.Credits is not null)) Line(sb, CreditsNote);
                 break;
@@ -106,6 +114,7 @@ public static class TextFormatter
                 if (s.Note is not null) Line(sb,$"  {s.Note}");
                 if (s.Total is { } total)
                     Line(sb,$"  total: {BreakdownLine(total.Requests, total.NanoAiu, total.Credits, total.InputTokens, total.OutputTokens, total.Chats, total.IncompleteRequests)}");
+                AppendExtras(sb, s.Compaction, s.Unattributed, unattributedInTotal: s.From is null && s.To is null);
                 foreach (var x in s.Rows)
                 {
                     var keys = new List<string>();
@@ -132,7 +141,7 @@ public static class TextFormatter
                 break;
             case EventsResult s:
                 Line(sb,$"events: {s.SessionId} ({(s.Present ? "present" : "missing")})");
-                if (!s.Present) Line(sb,$"  {s.Note}");
+                if (!s.Present || s.Note is not null) Line(sb,$"  {s.Note}");
                 Line(sb,$"  scan: complete {s.Scan.Complete}, {s.Scan.BytesScanned} bytes, {s.Scan.LinesScanned} lines");
                 AppendEventCounts(sb, "event types", s.EventCounts.Select(x => new EventNameCount(x.Type, x.Count)));
                 AppendEventCounts(sb, "tools", s.Tools);
@@ -154,6 +163,8 @@ public static class TextFormatter
                 Line(sb,$"activity: {s.Count} day(s){(s.From is null ? "" : $" from {s.From}")}{(s.To is null ? "" : $" before {s.To}")}");
                 foreach (var d in s.Days)
                     Line(sb,$"  {d.Day}: {d.Turns} turns, {d.Chats} chats{(d.Requests is null ? "" : $", {d.Requests} requests, nano_aiu {Num(d.NanoAiu)}{Credits(d.Credits)}")}");
+                if (s.Note is not null) Line(sb,$"  {s.Note}");
+                AppendExtras(sb, s.Compaction, s.Unattributed, compactionInTotal: false, unattributedInTotal: false);
                 break;
             case RollupResult s:
                 Line(sb,$"rollup: {s.ChatsConsidered} chat(s) considered{(s.From is null ? "" : $" from {s.From}")}{(s.To is null ? "" : $" before {s.To}")}");
@@ -172,12 +183,14 @@ public static class TextFormatter
             case FilesResult s:
                 Line(sb,$"files: {s.Count} for {s.SessionId}");
                 if (!s.Recorded) { Line(sb,$"  {s.Note}"); break; }
+                if (s.Note is not null) Line(sb,$"  {s.Note}");
                 foreach (var f in s.Files)
                     Line(sb,$"  turn {Num(f.TurnIndex)}  {f.ToolName ?? "-"}  {f.FirstSeenAt ?? "-"}  {f.FilePath}");
                 break;
             case FilesByPathResult s:
                 Line(sb,$"files: {s.Count} chat(s) touched a path containing \"{s.Path}\"");
                 if (!s.Recorded) { Line(sb,$"  {s.Note}"); break; }
+                if (s.Note is not null) Line(sb,$"  {s.Note}");
                 foreach (var x in s.Sessions)
                     Line(sb,$"  {x.SessionId}  {x.LastSeenAt ?? "?"}  {x.FileCount} file(s)  last turn {Num(x.LastTurn)}  {x.Title ?? "(no title)"}");
                 break;
@@ -221,6 +234,14 @@ public static class TextFormatter
             else sb.Append(ch);
         }
         return sb.ToString();
+    }
+
+    private static void AppendExtras(StringBuilder sb, UsageExtra? compaction, UsageExtra? unattributed,
+        bool compactionInTotal = true, bool unattributedInTotal = true)
+    {
+        foreach (var (label, e, included) in new[] { ("compaction", compaction, compactionInTotal), ("unattributed", unattributed, unattributedInTotal) })
+            if (e is not null)
+                Line(sb, $"  {(included ? "of which" : "separately,")} {label}: {e.Requests} requests, in {e.InputTokens} (cache read {e.CacheReadTokens}), out {e.OutputTokens}, reasoning {e.ReasoningTokens}, nano_aiu {e.NanoAiu}, {e.Chats} chats");
     }
 
     private static string UsageLine(UsageTotals t) =>

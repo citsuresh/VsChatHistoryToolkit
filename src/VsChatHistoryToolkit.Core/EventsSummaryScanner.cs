@@ -8,12 +8,18 @@ internal static class EventsSummaryScanner
 
     public static EventsResult Scan(string sessionId, string path)
     {
-        try { return ScanCore(sessionId, path); }
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        return Scan(sessionId, path, Caps.EventsMaxBytes, () => watch.Elapsed.TotalSeconds >= Caps.EventsMaxSeconds);
+    }
+
+    public static EventsResult Scan(string sessionId, string path, long maxBytes, Func<bool> outOfTime)
+    {
+        try { return ScanCore(sessionId, path, maxBytes, outOfTime); }
         catch (IOException) { throw CannotReadEvents(); }
         catch (UnauthorizedAccessException) { throw CannotReadEvents(); }
     }
 
-    private static EventsResult ScanCore(string sessionId, string path)
+    private static EventsResult ScanCore(string sessionId, string path, long maxBytes, Func<bool> outOfTime)
     {
         FileStream stream;
         try
@@ -58,9 +64,15 @@ internal static class EventsSummaryScanner
                 lineHasBytes = false;
             }
 
-            while (bytesScanned < Caps.EventsMaxBytes)
+            var timedOut = false;
+            while (bytesScanned < maxBytes)
             {
-                var wanted = (int)Math.Min(buffer.Length, Caps.EventsMaxBytes - bytesScanned);
+                if (outOfTime())
+                {
+                    timedOut = true;
+                    break;
+                }
+                var wanted = (int)Math.Min(buffer.Length, maxBytes - bytesScanned);
                 var read = stream.Read(buffer, 0, wanted);
                 if (read == 0) break;
 
@@ -116,7 +128,7 @@ internal static class EventsSummaryScanner
                 if (read < wanted) break;
             }
 
-            if (bytesScanned >= Caps.EventsMaxBytes && bytesScanned < length)
+            if ((timedOut || bytesScanned >= maxBytes) && bytesScanned < length)
             {
                 complete = false;
                 if (lineHasBytes) FinishLine(parse: false);
@@ -149,11 +161,12 @@ internal static class EventsSummaryScanner
         private readonly Dictionary<string, long> _tools = new(StringComparer.Ordinal);
         private readonly Dictionary<string, long> _permissions = new(StringComparer.Ordinal);
         private readonly Dictionary<string, long> _skills = new(StringComparer.Ordinal);
-        private readonly List<EventCompaction> _compactions = new();
-        private readonly List<EventShutdown> _shutdowns = new();
+        private readonly Queue<EventCompaction> _compactions = new();
+        private readonly Queue<EventShutdown> _shutdowns = new();
         private long _aborts;
         private long _subagentsStarted;
         private long _compactionCount;
+        private long _shutdownCount;
         private bool _truncated;
 
         public void AddLine(ReadOnlySpan<byte> line)
@@ -192,12 +205,13 @@ internal static class EventsSummaryScanner
                         break;
                     case "session.compaction_complete":
                         _compactionCount++;
-                        if (_compactions.Count < Caps.EventsCompactions) _compactions.Add(ReadCompaction(data));
-                        else _truncated = true;
+                        _compactions.Enqueue(ReadCompaction(data));
+                        if (_compactions.Count > Caps.EventsCompactions) _compactions.Dequeue();
                         break;
                     case "session.shutdown":
-                        if (_shutdowns.Count < Caps.EventsShutdowns) _shutdowns.Add(ReadShutdown(data));
-                        else _truncated = true;
+                        _shutdownCount++;
+                        _shutdowns.Enqueue(ReadShutdown(data));
+                        if (_shutdowns.Count > Caps.EventsShutdowns) _shutdowns.Dequeue();
                         break;
                 }
             }
@@ -209,13 +223,29 @@ internal static class EventsSummaryScanner
 
         public EventsResult ToResult(string sessionId, bool complete, long bytes, int lines)
         {
-            var truncated = !complete || _truncated;
-            var eventCounts = Top(_types, ref truncated).Select(x => new EventCountItem(x.Name, x.Count)).ToArray();
-            var tools = Top(_tools, ref truncated);
-            var permissions = Top(_permissions, ref truncated);
-            var skills = Top(_skills, ref truncated);
-            return new EventsResult(sessionId, true, null, new EventScan(complete, bytes, lines), eventCounts, tools, permissions,
-                skills, _aborts, _subagentsStarted, _compactionCount, _compactions, _shutdowns) { Truncated = truncated };
+            var cut = new List<string>();
+            if (!complete) cut.Add("the scan stopped early or skipped an over-long line");
+            var eventCounts = Listed(_types, "event types", cut).Select(x => new EventCountItem(x.Name, x.Count)).ToArray();
+            var tools = Listed(_tools, "tools", cut);
+            var permissions = Listed(_permissions, "permission kinds", cut);
+            var skills = Listed(_skills, "skills", cut);
+            if (_compactionCount > _compactions.Count) cut.Add($"compactions (newest {_compactions.Count} of {_compactionCount})");
+            if (_shutdownCount > _shutdowns.Count) cut.Add($"shutdowns (newest {_shutdowns.Count} of {_shutdownCount})");
+            var note = cut.Count == 0 ? null : "Truncated: " + string.Join(", ", cut) + ".";
+            return new EventsResult(sessionId, true, note, new EventScan(complete, bytes, lines), eventCounts, tools, permissions,
+                skills, _aborts, _subagentsStarted, _compactionCount, _compactions.ToArray(), _shutdowns.ToArray())
+            {
+                Truncated = cut.Count > 0 || _truncated,
+                ShutdownCount = _shutdownCount,
+            };
+        }
+
+        private IReadOnlyList<EventNameCount> Listed(Dictionary<string, long> values, string label, List<string> cut)
+        {
+            var truncated = false;
+            var items = Top(values, ref truncated);
+            if (truncated) cut.Add(label);
+            return items;
         }
 
         private EventShutdown ReadShutdown(JsonElement data)
@@ -223,17 +253,21 @@ internal static class EventsSummaryScanner
             var changes = Property(data, "codeChanges");
             var modelItems = new List<EventModelMetric>();
             var metrics = Property(data, "modelMetrics");
-            if (metrics.ValueKind == JsonValueKind.Array)
+            // Real logs key an object by model name; an array of {model, requests} is also accepted.
+            IEnumerable<(string? Model, JsonElement Metric)>? entries = metrics.ValueKind switch
             {
-                foreach (var metric in metrics.EnumerateArray())
-                {
-                    if (modelItems.Count == Caps.EventsTop) { _truncated = true; break; }
-                    var requests = Property(metric, "requests");
-                    var requestDetails = requests.ValueKind == JsonValueKind.Object
-                        ? new EventModelRequests(Integer(Property(requests, "count")), Decimal(Property(requests, "cost")))
-                        : null;
-                    modelItems.Add(new EventModelMetric(CapText(String(Property(metric, "model"))), requestDetails));
-                }
+                JsonValueKind.Object => metrics.EnumerateObject().Select(p => ((string?)p.Name, p.Value)),
+                JsonValueKind.Array => metrics.EnumerateArray().Select(m => (String(Property(m, "model")), m)),
+                _ => null,
+            };
+            foreach (var (model, metric) in entries ?? Enumerable.Empty<(string?, JsonElement)>())
+            {
+                if (modelItems.Count == Caps.EventsTop) { _truncated = true; break; }
+                var requests = Property(metric, "requests");
+                var requestDetails = requests.ValueKind == JsonValueKind.Object
+                    ? new EventModelRequests(Integer(Property(requests, "count")), Decimal(Property(requests, "cost")))
+                    : null;
+                modelItems.Add(new EventModelMetric(CapText(model), requestDetails));
             }
 
             return new EventShutdown(
@@ -241,7 +275,7 @@ internal static class EventsSummaryScanner
                 Integer(Property(changes, "linesAdded")), Integer(Property(changes, "linesRemoved")), Count(Property(changes, "filesModified")),
                 Integer(Property(data, "currentTokens")), Integer(Property(data, "systemTokens")), Integer(Property(data, "conversationTokens")),
                 Integer(Property(data, "toolDefinitionsTokens")), Integer(Property(data, "totalApiDurationMs")),
-                metrics.ValueKind == JsonValueKind.Array ? modelItems : null);
+                entries is null ? null : modelItems);
         }
 
         private EventCompaction ReadCompaction(JsonElement data) => new(
@@ -259,9 +293,9 @@ internal static class EventsSummaryScanner
 
         private static IReadOnlyList<EventNameCount> Top(Dictionary<string, long> values, ref bool truncated)
         {
-            if (values.Count > Caps.EventsTop) truncated = true;
+            if (values.Count > Caps.EventsNames) truncated = true;
             var items = new List<EventNameCount>();
-            foreach (var item in values.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(Caps.EventsTop))
+            foreach (var item in values.OrderByDescending(x => x.Value).ThenBy(x => x.Key, StringComparer.Ordinal).Take(Caps.EventsNames))
             {
                 var name = TextUtil.Cap(item.Key, Caps.TitleChars, out var cut);
                 truncated |= cut;

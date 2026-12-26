@@ -16,6 +16,7 @@ graph LR
 | --- | --- | --- | --- |
 | Core | `ChatStore` | `src/VsChatHistoryToolkit.Core/ChatStore.cs` | Read-only queries over sessions, turns, checkpoints, usage, events and files; numeric-only latest-turn usage snapshots. |
 | Core | `ChatStore` (folders) | `src/VsChatHistoryToolkit.Core/ChatStore.Folders.cs` | Merges database rows with session-state folders for search and reading. |
+| Core | `ChatStore` (usage), `UsageLog`, `LogLines` | `src/VsChatHistoryToolkit.Core/` | Read usage and edited paths from logs and merge them into an in-memory copy of the database. |
 | Core | `SessionCatalog`, `SessionLog`, `CheckpointFiles` | `src/VsChatHistoryToolkit.Core/` | Find chat folders and read their messages and checkpoints within caps. |
 | Core | `UsageTurnsResult` / `UsageTurnSnapshot` | `src/VsChatHistoryToolkit.Core/Results.cs` | Latest usage-bearing indices, numeric totals and per-turn UTC usage-event endpoints, without chat metadata. |
 | Core | `StoreConnection` | `src/VsChatHistoryToolkit.Core/StoreConnection.cs` | Opens the SQLite store and validates its schema. |

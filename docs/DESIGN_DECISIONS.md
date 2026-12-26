@@ -18,6 +18,12 @@
 - **Rationale:** The live store moved to schema 10, which allows NULL turn indices, counters and durations. Failing a whole all-history query for a few incomplete rows hides valid data, and zero-filling would misstate it.
 - **Alternatives considered:** Failing closed on any NULL counter (rejected: 3 of 52k requests broke `stats`); making every token field nullable (rejected: wider contract break; only `usage-breakdown` uses null for a fully missing counter).
 
+## 2026-12-26 - Usage and files of folder chats are merged into an in-memory copy of the database
+
+- **Decision:** When a session log can add something, the database is copied to memory, completed from the log and queried with the same SQL. Compaction and the part of cumulative totals no record explains are shown as separate `compaction` and `unattributed` figures. This reverses the database-only rule of 2026-12-15 for usage, statistics and files.
+- **Rationale:** One set of queries keeps database-only figures unchanged, and records reconciled exactly with shutdown totals on real logs. Shutdown values are cumulative, so only the latest is used (also in `rollup`).
+- **Alternatives considered:** Separate aggregation code for logs (rejected: two sets of rules); spreading unexplained totals over turns or days (rejected: it would invent a date).
+
 ## 2026-12-15 - Fall back to session-state folders for chats the database lacks
 
 - **Decision:** Search and reading commands merge `session-store.db` with `session-state` folders, streaming the logs on each call. The database wins unless the log has more turns. Usage, statistics, files and rename stay database-only and report `unindexed_chats`.

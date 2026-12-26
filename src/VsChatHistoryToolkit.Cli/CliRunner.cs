@@ -49,7 +49,7 @@ public static class CliRunner
             }
 
             var environment = env ?? new CliEnvironment();
-            var result = NoteUnindexedChats(parsed, environment, Dispatch(parsed, environment));
+            var result = Dispatch(parsed, environment);
             stdout.WriteLine(parsed.Flag("text") ? TextFormatter.Format(result) : JsonOut.Serialize(result));
             return ExitCodes.Ok;
         }
@@ -86,19 +86,6 @@ public static class CliRunner
     {
         var root = a.Option("root") ?? env.Root ?? Environment.GetEnvironmentVariable("VSCHATHISTORY_ROOT");
         return root is null ? StorePaths.Default() : new StorePaths(root);
-    }
-
-    private static ToolResult NoteUnindexedChats(ParsedArgs a, CliEnvironment env, ToolResult result)
-    {
-        var databaseOnly = a.Command is "stats" or "activity" or "usage-top" or "usage-breakdown"
-            || (a.Command == "files" && a.Option("path") is not null);
-        if (!databaseOnly) return result;
-        var count = new ChatStore(Paths(a, env), env.Clock).CountUnindexedChats();
-        return count == 0 ? result : result with
-        {
-            UnindexedChats = count,
-            Warning = $"{count} chat(s) exist only as session-state folders and are not included in this result.",
-        };
     }
 
     private static ToolResult Dispatch(ParsedArgs a, CliEnvironment env)

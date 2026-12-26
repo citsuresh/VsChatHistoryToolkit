@@ -174,7 +174,8 @@ public sealed partial class ChatStore
 
     public StatsResult Stats()
     {
-        using var conn = Open();
+        using var merged = OpenMerged();
+        var conn = merged.Conn;
         var truncated = false;
 
         var sessions = ScalarInt(conn, "SELECT COUNT(*) FROM sessions", null);
@@ -190,7 +191,7 @@ public sealed partial class ChatStore
             catch (Exception ex) when (IsOverflow(ex)) { truncated = true; }   // a stored figure is absurdly large: leave usage out rather than fail stats
         }
 
-        return new StatsResult(sessions, turns, byRepo, byCwd, byMonth, usage) { Truncated = truncated };
+        return merged.Stamp(new StatsResult(sessions, turns, byRepo, byCwd, byMonth, usage) { Truncated = truncated });
     }
 
     /// <summary>
@@ -216,10 +217,11 @@ public sealed partial class ChatStore
 
     private UsageTopResult UsageTopCore(string by, string? from, string? to, int take, bool clamped)
     {
-        using var conn = Open();
+        using var merged = OpenMerged();
+        var conn = merged.Conn;
         if (!UsageTableReady(conn))
-            return new UsageTopResult(by, from, to, false,
-                "This store has no usage table (or it has an unexpected shape), so no token figures are available.", take, Array.Empty<UsageTopItem>());
+            return merged.Stamp(new UsageTopResult(by, from, to, false,
+                "This store has no usage table (or it has an unexpected shape), so no token figures are available.", take, Array.Empty<UsageTopItem>()));
 
         var credits = CreditsColumnPresent(conn);
         string? note = null;
@@ -234,44 +236,93 @@ public sealed partial class ChatStore
         if (by == "credits" && !credits)
             note = "This store's usage table has no request_multiplier column, so credits are not available; chats are listed by session id.";
 
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"""
-            WITH u AS (
-                SELECT session_id, COUNT(*) AS n, {RequiredSum("input_tokens")} AS i, {RequiredSum("output_tokens")} AS o,
-                       {RequiredSum("cache_read_tokens")} AS cr, COALESCE(SUM(reasoning_tokens), 0) AS r, {IncompleteSum} AS inc,
-                       COALESCE(SUM(total_nano_aiu), 0) AS aiu, MAX(created_at) AS last_at, {metric} AS score,
-                       {(credits ? CreditsSum : "NULL")} AS credits
-                FROM assistant_usage_events
-                WHERE ($from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', created_at) >= $from)
-                  AND ($to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < $to)
-                GROUP BY session_id
-            )
-            SELECT u.session_id, s.summary, u.n, u.i, u.o, u.cr, u.r, u.aiu, u.last_at, u.credits, u.inc
-            FROM u LEFT JOIN sessions s ON s.id = u.session_id
-            ORDER BY u.score DESC, u.session_id
-            LIMIT $n
-            """;
-        cmd.Parameters.AddWithValue("$from", (object?)from ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$to", (object?)to ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$n", take + 1);
-
-        var truncated = clamped;
-        var list = new List<UsageTopItem>();
-        using (var r = cmd.ExecuteReader())
+        var rows = new Dictionary<string, (UsageTopItem Item, string? Summary, double? Score)>(StringComparer.Ordinal);
+        using (var cmd = conn.CreateCommand())
         {
+            cmd.CommandText = $"""
+                WITH u AS (
+                    SELECT session_id, COUNT(*) AS n, {RequiredSum("input_tokens")} AS i, {RequiredSum("output_tokens")} AS o,
+                           {RequiredSum("cache_read_tokens")} AS cr, COALESCE(SUM(reasoning_tokens), 0) AS r, {IncompleteSum} AS inc,
+                           COALESCE(SUM(total_nano_aiu), 0) AS aiu, MAX(created_at) AS last_at, {metric} AS score,
+                           {(credits ? CreditsSum : "NULL")} AS credits
+                    FROM assistant_usage_events
+                    WHERE ($from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', created_at) >= $from)
+                      AND ($to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < $to)
+                    GROUP BY session_id
+                )
+                SELECT u.session_id, s.summary, u.n, u.i, u.o, u.cr, u.r, u.aiu, u.last_at, u.credits, u.inc, u.score
+                FROM u LEFT JOIN sessions s ON s.id = u.session_id
+                """;
+            cmd.Parameters.AddWithValue("$from", (object?)from ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$to", (object?)to ?? DBNull.Value);
+            using var r = cmd.ExecuteReader();
             while (r.Read())
             {
-                if (list.Count == take) { truncated = true; break; }
                 var sid = Str(r, 0) ?? "";
-                var (title, source, cut) = IsSessionId(sid) ? ResolveTitle(sid, Str(r, 1)) : (null, "none", false);
-                truncated |= cut;
                 var n = r.GetInt64(2);
-                list.Add(new UsageTopItem(sid, title, source, n, r.GetInt64(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6), r.GetInt64(7),
-                    credits ? ReadCredits(r, 9, n) : null, Str(r, 8), r.GetInt64(10)));
+                double? score = r.IsDBNull(11) ? null : r.GetDouble(11);
+                rows[sid] = (new UsageTopItem(sid, null, "none", n, r.GetInt64(3), r.GetInt64(4), r.GetInt64(5), r.GetInt64(6), r.GetInt64(7),
+                    credits ? ReadCredits(r, 9, n) : null, Str(r, 8), r.GetInt64(10)), Str(r, 1), score);
             }
         }
 
-        return new UsageTopResult(by, from, to, true, note, take, list) { Truncated = truncated };
+        var anyExtra = false;
+        foreach (var (sid, summary) in ExtraSessions(conn))
+        {
+            var compaction = ReadExtra(conn, "compaction", sid, from, to);
+            // Unattributed usage has no date, so a date-filtered ranking cannot hold it.
+            var unattributed = from is null && to is null ? ReadExtra(conn, "unattributed", sid) : null;
+            if (compaction is null && unattributed is null) continue;
+            anyExtra = true;
+            if (!rows.TryGetValue(sid, out var row))
+                row = (new UsageTopItem(sid, null, "none", 0, 0, 0, 0, 0, 0, null, null), summary, credits ? 0 : null);
+            var x = row.Item;
+            var added = new[] { compaction, unattributed };
+            var score = row.Score + by switch
+            {
+                "aiu" => added.Sum(e => e?.NanoAiu ?? 0),
+                "tokens" => added.Sum(e => (e?.InputTokens ?? 0) + (e?.OutputTokens ?? 0)),
+                "requests" => added.Sum(e => e?.Requests ?? 0),
+                _ => 0,
+            };
+            rows[sid] = (x with
+            {
+                Requests = x.Requests + added.Sum(e => e?.Requests ?? 0),
+                InputTokens = x.InputTokens + added.Sum(e => e?.InputTokens ?? 0),
+                OutputTokens = x.OutputTokens + added.Sum(e => e?.OutputTokens ?? 0),
+                CacheReadTokens = x.CacheReadTokens + added.Sum(e => e?.CacheReadTokens ?? 0),
+                ReasoningTokens = x.ReasoningTokens + added.Sum(e => e?.ReasoningTokens ?? 0),
+                NanoAiu = x.NanoAiu + added.Sum(e => e?.NanoAiu ?? 0),
+                Compaction = compaction,
+                Unattributed = unattributed,
+            }, row.Summary, score);
+        }
+        if (anyExtra) note = Notes(note, from is null && to is null ? ExtraNote : DatedExtraNote);
+        if ((from is not null || to is not null) && ReadExtra(conn, "unattributed") is not null)
+            note = Notes(note, "Unattributed usage has no date and is not in this date-filtered ranking.");
+
+        var truncated = clamped;
+        var list = new List<UsageTopItem>();
+        foreach (var (item, summary, _) in rows.Values.OrderByDescending(x => x.Score ?? double.NegativeInfinity)
+                     .ThenBy(x => x.Item.SessionId, StringComparer.Ordinal))
+        {
+            if (list.Count == take) { truncated = true; break; }
+            var (title, source, cut) = IsSessionId(item.SessionId) ? ResolveTitle(item.SessionId, summary) : (null, "none", false);
+            truncated |= cut;
+            list.Add(item with { Title = title, TitleSource = source });
+        }
+
+        return merged.Stamp(new UsageTopResult(by, from, to, true, note, take, list) { Truncated = truncated });
+    }
+
+    private static List<(string Id, string? Summary)> ExtraSessions(SqliteConnection conn)
+    {
+        var list = new List<(string, string?)>();
+        if (!TableThere(conn, null, "usage_extra")) return list;
+        using var cmd = Command(conn, null, "SELECT DISTINCT e.session_id, s.summary FROM usage_extra e LEFT JOIN sessions s ON s.id = e.session_id");
+        using var r = cmd.ExecuteReader();
+        while (r.Read()) list.Add((r.GetString(0), Str(r, 1)));
+        return list;
     }
 
     public UsageBreakdownResult UsageBreakdown(
@@ -300,12 +351,13 @@ public sealed partial class ChatStore
     private UsageBreakdownResult UsageBreakdownCore(
         string? from, string? to, string? repo, string? model, string[] groups, int take, bool clamped)
     {
-        using var conn = Open();
+        using var merged = OpenMerged();
+        var conn = merged.Conn;
         if (!HasColumns(conn, "assistant_usage_events",
             new[] { "session_id", "created_at", "model", "input_tokens", "output_tokens", "total_nano_aiu" }))
-            return new UsageBreakdownResult(from, to, groups, false,
+            return merged.Stamp(new UsageBreakdownResult(from, to, groups, false,
                 "This store has no usage table (or it has an unexpected shape), so no token figures are available.",
-                take, null, Array.Empty<UsageBreakdownItem>());
+                take, null, Array.Empty<UsageBreakdownItem>()));
 
         var credits = CreditsColumnPresent(conn);
         var modelFilter = string.IsNullOrWhiteSpace(model) ? null : model.Trim();
@@ -374,7 +426,35 @@ public sealed partial class ChatStore
         var note = truncated ? $"Rows are limited to {take}; total covers all filtered requests." : null;
         if (total.IncompleteRequests > 0)
             note += $"{(note is null ? "" : " ")}{total.IncompleteRequests} request(s) lack an input or output token counter; token sums cover only requests that have the counter (null when none do).";
-        return new UsageBreakdownResult(from, to, groups, true, note, take, total, rows) { Truncated = truncated };
+        r.Close();
+
+        var compaction = ReadExtra(conn, "compaction", from: from, to: to, repo: repo, model: modelFilter);
+        var unattributed = ReadExtra(conn, "unattributed", repo: repo, model: modelFilter);
+        var dated = from is not null || to is not null;
+        foreach (var e in new[] { compaction, dated ? null : unattributed })
+        {
+            if (e is null) continue;
+            total = total with
+            {
+                Requests = total.Requests + e.Requests,
+                NanoAiu = total.NanoAiu + e.NanoAiu,
+                InputTokens = (total.InputTokens ?? 0) + e.InputTokens,
+                OutputTokens = (total.OutputTokens ?? 0) + e.OutputTokens,
+            };
+        }
+        if (compaction is not null || unattributed is not null)
+        {
+            if (!dated && modelFilter is null && string.IsNullOrWhiteSpace(repo))
+                total = total with { Chats = total.Chats + ExtraOnlyChats(conn) };
+            note = Notes(note, dated ? DatedExtraNote : ExtraNote,
+                dated && unattributed is not null ? "Unattributed usage is shown separately and is not in this date-filtered total." : null);
+        }
+        return merged.Stamp(new UsageBreakdownResult(from, to, groups, true, note, take, total, rows)
+        {
+            Truncated = truncated,
+            Compaction = compaction,
+            Unattributed = unattributed,
+        });
     }
 
     private static UsageBreakdownTotals ReadBreakdownTotals(SqliteDataReader r, bool credits) =>
@@ -477,8 +557,10 @@ public sealed partial class ChatStore
                 if (c.PreCompactionTokens is { } p) pre.Add(p);
                 if (c.TokensRemoved is { } t) tokensRemoved.Add(t);
             }
-            foreach (var s in x.Shutdowns)
+            // Shutdown figures are cumulative, so only a chat's newest one is added.
+            if (x.Shutdowns.Count > 0)
             {
+                var s = x.Shutdowns[^1];
                 premium = SaturatingAdd(premium, s.TotalPremiumRequests ?? 0, ref saturated);
                 nanoAiu = SaturatingAdd(nanoAiu, s.TotalNanoAiu ?? 0, ref saturated);
                 added = SaturatingAdd(added, s.LinesAdded ?? 0, ref saturated);
@@ -565,7 +647,8 @@ public sealed partial class ChatStore
 
     private ActivityResult ActivityCore(string? from, string? to, int take, bool clamped)
     {
-        using var conn = Open();
+        using var merged = OpenMerged();
+        var conn = merged.Conn;
         var hasUsage = ActivityUsageTableReady(conn);
         var credits = hasUsage && CreditsColumnPresent(conn);
         var usageCte = hasUsage
@@ -616,7 +699,17 @@ public sealed partial class ChatStore
                     requests, r.IsDBNull(4) ? null : r.GetInt64(4), credits ? ReadCredits(r, 5, requests ?? 0) : null));
             }
         }
-        return new ActivityResult(from, to, take, days) { Truncated = truncated };
+        var compaction = ReadExtra(conn, "compaction", from: from, to: to);
+        var unattributed = ReadExtra(conn, "unattributed");
+        return merged.Stamp(new ActivityResult(from, to, take, days)
+        {
+            Truncated = truncated,
+            Compaction = compaction,
+            Unattributed = unattributed,
+            Note = compaction is null && unattributed is null
+                ? null
+                : "compaction and unattributed usage are not part of any day's figures; unattributed usage has no date and ignores --from and --to.",
+        });
     }
 
     /// <summary>
@@ -724,14 +817,16 @@ public sealed partial class ChatStore
 
     private UsageTurnsResult UsageTurnsCore(string id, int take, bool clamped)
     {
-        using var conn = Open();
+        using var merged = OpenMerged(id);
+        var conn = merged.Conn;
         if (ScalarInt(conn, "SELECT COUNT(*) FROM sessions WHERE id = $id", id) == 0)
-            throw new ToolkitException(ErrorKind.NotFound, "No matching session row exists.");
+            throw new ToolkitException(ErrorKind.NotFound, "No matching session row or chat folder exists.");
+        var source = SourceFor(merged);
         var clampNote = clamped ? " Requested limit was clamped to 100." : "";
         if (!HasColumns(conn, "assistant_usage_events", UsageColumns.Where(x => x != "model").ToArray()))
-            return new UsageTurnsResult(false,
+            return merged.Stamp(new UsageTurnsResult(false,
                 "This store has no usage table (or it has an unexpected shape), so no token figures are available." + clampNote,
-                take, null, Array.Empty<UsageTurnSnapshot>()) { Truncated = clamped };
+                take, null, Array.Empty<UsageTurnSnapshot>()) { Truncated = clamped, Source = source });
 
         var credits = CreditsColumnPresent(conn);
         var aggregates = UsageAggregates(credits);
@@ -762,9 +857,11 @@ public sealed partial class ChatStore
         using var r = cmd.ExecuteReader();
         r.Read();
         var total = ReadTotals(r, 2, credits);
-        if (total.Requests == 0)
-            return new UsageTurnsResult(false, "No usage rows are recorded for this session." + clampNote,
-                take, null, Array.Empty<UsageTurnSnapshot>()) { Truncated = clamped };
+        var compaction = ReadExtra(conn, "compaction", id);
+        var unattributed = ReadExtra(conn, "unattributed", id);
+        if (total.Requests == 0 && compaction is null && unattributed is null)
+            return merged.Stamp(new UsageTurnsResult(false, "No usage rows are recorded for this session." + clampNote,
+                take, null, Array.Empty<UsageTurnSnapshot>()) { Truncated = clamped, Source = source });
         var unassigned = r.GetInt64(17);
         var truncated = clamped || r.GetInt64(16) > take || unassigned > 0;
         var turns = new List<UsageTurnSnapshot>();
@@ -773,7 +870,15 @@ public sealed partial class ChatStore
                 r.IsDBNull(12) ? null : r.GetInt64(12), Str(r, 13), Str(r, 14), r.GetBoolean(15)));
         var note = truncated ? $"The newest {take} usage-bearing turns are returned; total covers all session requests." : null;
         if (unassigned > 0) note = $"{(note is null ? "" : note + " ")}{unassigned} request(s) have no turn index and appear only in total.";
-        return new UsageTurnsResult(true, note, take, total, turns) { Truncated = truncated };
+        if (total.Requests == 0) total = total with { Credits = null };
+        if (compaction is not null || unattributed is not null) note = Notes(note, ExtraNote);
+        return merged.Stamp(new UsageTurnsResult(true, note, take, Include(total, compaction, unattributed), turns)
+        {
+            Truncated = truncated,
+            Source = source,
+            Compaction = compaction,
+            Unattributed = unattributed,
+        });
     }
 
     private static readonly string[] UsageTimestampFormats =
@@ -811,11 +916,13 @@ public sealed partial class ChatStore
     private UsageResult UsageCore(string id, bool byTurn)
     {
         StorePaths.ValidateSessionId(id);
-        using var conn = Open();
+        using var merged = OpenMerged(id);
+        var conn = merged.Conn;
         EnsureSessionExists(conn, id);
+        var source = SourceFor(merged);
 
         if (!UsageTableReady(conn))
-            return NoUsage(id, "This store has no usage table (or it has an unexpected shape), so no token figures are available.");
+            return merged.Stamp(NoUsage(id, "This store has no usage table (or it has an unexpected shape), so no token figures are available.") with { Source = source });
 
         var truncated = false;
         var credits = CreditsColumnPresent(conn);
@@ -843,8 +950,10 @@ public sealed partial class ChatStore
             }
         }
 
-        if (main is null && sub is null)
-            return NoUsage(id, "No usage rows are recorded for this session.");
+        var compaction = ReadExtra(conn, "compaction", id);
+        var unattributed = ReadExtra(conn, "unattributed", id);
+        if (main is null && sub is null && compaction is null && unattributed is null)
+            return merged.Stamp(NoUsage(id, "No usage rows are recorded for this session.") with { Source = source });
 
         if (main is not null)
         {
@@ -894,9 +1003,14 @@ public sealed partial class ChatStore
         var unassigned = byTurn ? ScalarInt(conn, "SELECT COUNT(*) FROM assistant_usage_events WHERE session_id=$id AND turn_index IS NULL", id) : 0;
         truncated |= unassigned > 0;
         var note = unassigned > 0 ? $"{unassigned} request(s) have no turn index and appear only in session/model totals, not by_turn." : null;
-        return new UsageResult(id, true, note, total, main ?? EmptyTotals(credits), sub ?? EmptyTotals(credits), first, last, peakInput, lastInput, byModel, turns)
-            { Truncated = truncated };
+        if (main is null && sub is null) total = total with { Credits = null };
+        if (compaction is not null || unattributed is not null) note = Notes(note, ExtraNote);
+        return merged.Stamp(new UsageResult(id, true, note, Include(total, compaction, unattributed), main ?? EmptyTotals(credits), sub ?? EmptyTotals(credits), first, last, peakInput, lastInput, byModel, turns)
+            { Truncated = truncated, Source = source, Compaction = compaction, Unattributed = unattributed });
     }
+
+    /// <summary>Null when the database alone answers, so those results look as they always did.</summary>
+    private static string? SourceFor(Merged merged) => !merged.FromLogs ? null : merged.HadRow ? "both" : "folder";
 
     /// <summary>
     /// Files edited or created in one chat, from session_files, ordered by turn then row id. A store without that table
@@ -906,11 +1020,13 @@ public sealed partial class ChatStore
     {
         StorePaths.ValidateSessionId(id);
         var take = Caps.ClampLimit(limit, out var clamped);
-        using var conn = Open();
+        using var merged = OpenMerged(id);
+        var conn = merged.Conn;
         EnsureSessionExists(conn, id);
+        var source = SourceFor(merged);
 
         if (!FilesTableReady(conn))
-            return new FilesResult(id, false, NoFilesTable, take, Array.Empty<FileItem>());
+            return merged.Stamp(new FilesResult(id, false, NoFilesTable, take, Array.Empty<FileItem>()) { Source = source });
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
@@ -937,9 +1053,9 @@ public sealed partial class ChatStore
         }
 
         if (items.Count == 0)
-            return new FilesResult(id, false, "No edited or created files are recorded for this session.", take, items) { Truncated = truncated };
+            return merged.Stamp(new FilesResult(id, false, "No edited or created files are recorded for this session.", take, items) { Truncated = truncated, Source = source });
 
-        return new FilesResult(id, true, null, take, items) { Truncated = truncated };
+        return merged.Stamp(new FilesResult(id, true, merged.FilesFromLogs ? FilesFromLogsNote : null, take, items) { Truncated = truncated, Source = source });
     }
 
     /// <summary>
@@ -953,9 +1069,10 @@ public sealed partial class ChatStore
         var take = Caps.ClampLimit(limit, out var clamped);
         var shownPath = TextUtil.Cap(path.Trim(), Caps.FilePathChars, out var queryCut);
 
-        using var conn = Open();
+        using var merged = OpenMerged();
+        var conn = merged.Conn;
         if (!FilesTableReady(conn))
-            return new FilesByPathResult(shownPath, false, NoFilesTable, take, Array.Empty<FileSessionItem>()) { Truncated = queryCut };
+            return merged.Stamp(new FilesByPathResult(shownPath, false, NoFilesTable, take, Array.Empty<FileSessionItem>()) { Truncated = queryCut });
 
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
@@ -984,7 +1101,7 @@ public sealed partial class ChatStore
             }
         }
 
-        return new FilesByPathResult(shownPath, true, null, take, list) { Truncated = truncated };
+        return merged.Stamp(new FilesByPathResult(shownPath, true, merged.FilesFromLogs ? FilesFromLogsNote : null, take, list) { Truncated = truncated });
     }
 
     private const string NoFilesTable =
@@ -1167,18 +1284,24 @@ public sealed partial class ChatStore
             }
         }
 
-        return new UsageOverview(sessions, total, byModel, byMonth);
+        var compaction = ReadExtra(conn, "compaction");
+        var unattributed = ReadExtra(conn, "unattributed");
+        return new UsageOverview(sessions + ExtraOnlyChats(conn), Include(total, compaction, unattributed), byModel, byMonth)
+        {
+            Compaction = compaction,
+            Unattributed = unattributed,
+            Note = compaction is null && unattributed is null ? null : ExtraNote,
+        };
     }
 
     // ---- helpers ----
 
     private SqliteConnection Open() => StoreConnection.OpenReadOnly(_paths);
 
-    private ToolkitException NotFound(string id) =>
-        new(ErrorKind.NotFound, $"No session with id '{id}' in session-store.db." +
-            (SessionCatalog.Get(_paths, id) is null ? "" : " It exists only as a session-state folder, which this command does not read."));
+    private static ToolkitException NotFound(string id) =>
+        new(ErrorKind.NotFound, $"No session with id '{id}' in session-store.db or session-state.");
 
-    private void EnsureSessionExists(SqliteConnection conn, string id)
+    private static void EnsureSessionExists(SqliteConnection conn, string id)
     {
         if (ScalarInt(conn, "SELECT COUNT(*) FROM sessions WHERE id = $id", id) == 0) throw NotFound(id);
     }

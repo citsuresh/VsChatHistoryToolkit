@@ -424,21 +424,4 @@ public sealed partial class ChatStore
         }
         return -1;
     }
-
-    /// <summary>How many chats with content have no database row, for the commands that read only the database.</summary>
-    public int CountUnindexedChats()
-    {
-        var folders = FolderChats(out _);
-        if (folders.Count == 0) return 0;
-        try
-        {
-            using var conn = Open();
-            var rows = Rows(conn).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            return folders.Count(f => f.HasLog && !rows.Contains(f.Id));
-        }
-        catch (ToolkitException)
-        {
-            return 0;
-        }
-    }
 }

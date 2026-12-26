@@ -38,12 +38,14 @@ public static class Caps
 
     public const int DoctorLargestFiles = 10;
 
-    public const int EventsMaxBytes = 128 * 1024 * 1024;   // the largest real log seen was 132 MB (just under); session-end events sit at the end of a file
+    public const int EventsMaxBytes = 512 * 1024 * 1024;   // real logs reach 126 MiB and keep growing; session-end events sit at the end of a file
+    public const int EventsMaxSeconds = 10;
     public const int EventsMaxLines = 500_000;
     public const int EventsMaxLineBytes = 1_000_000;
-    public const int EventsTop = 25;
-    public const int EventsCompactions = 25;
-    public const int EventsShutdowns = 10;
+    public const int EventsNames = 100;   // event types, tools, skills and permission kinds
+    public const int EventsTop = 25;   // models per shutdown
+    public const int EventsCompactions = 25;   // newest kept
+    public const int EventsShutdowns = 10;   // newest kept
 
     public const int RollupMaxSeconds = 60;
     public const long RollupMaxBytes = 512L * 1024 * 1024;

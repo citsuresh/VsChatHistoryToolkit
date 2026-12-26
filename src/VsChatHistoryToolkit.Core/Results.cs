@@ -117,6 +117,21 @@ public sealed record UsageTotals(
 
 public sealed record UsageModelItem(string Model, UsageTotals Totals);
 
+/// <summary>
+/// Usage from session logs that is not a request record: context compaction, or the part of a log's cumulative totals that
+/// no record accounts for (unattributed). It is already included in the totals beside it, never in a turn or day.
+/// </summary>
+public sealed record UsageExtra(
+    long Requests,
+    long InputTokens,
+    long OutputTokens,
+    long CacheReadTokens,
+    long CacheWriteTokens,
+    long ReasoningTokens,
+    long NanoAiu,
+    IReadOnlyList<string> Models,
+    long Chats);
+
 /// <summary>PeakInputTokens is the largest prompt of a main-chat request in that turn; null when the turn has only subagent requests.</summary>
 public sealed record UsageTurnItem(long TurnIndex, UsageTotals Totals, long? PeakInputTokens);
 
@@ -129,6 +144,8 @@ public sealed record UsageTurnsResult(
     : ToolResult("usage-turns")
 {
     public int Count => ByTurn.Count;
+    public UsageExtra? Compaction { get; init; }
+    public UsageExtra? Unattributed { get; init; }
 }
 
 /// <summary>
@@ -147,7 +164,11 @@ public sealed record UsageResult(
     long? PeakInputTokens,
     long? LastInputTokens,
     IReadOnlyList<UsageModelItem> ByModel,
-    IReadOnlyList<UsageTurnItem>? ByTurn) : ToolResult("usage");
+    IReadOnlyList<UsageTurnItem>? ByTurn) : ToolResult("usage")
+{
+    public UsageExtra? Compaction { get; init; }
+    public UsageExtra? Unattributed { get; init; }
+}
 
 public sealed record FileItem(string FilePath, string? ToolName, long? TurnIndex, string? FirstSeenAt);
 
@@ -181,7 +202,11 @@ public sealed record UsageTopItem(
     long NanoAiu,
     double? Credits,
     string? LastAt,
-    long IncompleteRequests = 0);
+    long IncompleteRequests = 0)
+{
+    public UsageExtra? Compaction { get; init; }
+    public UsageExtra? Unattributed { get; init; }
+}
 
 /// <summary>Chats ranked by usage. From/To are the normalized UTC bounds that were applied (To is exclusive). Recorded is false when the store has no usable usage table.</summary>
 public sealed record UsageTopResult(string By, string? From, string? To, bool Recorded, string? Note, int Limit, IReadOnlyList<UsageTopItem> Sessions)
@@ -202,6 +227,8 @@ public sealed record UsageBreakdownResult(
     UsageBreakdownTotals? Total, IReadOnlyList<UsageBreakdownItem> Rows) : ToolResult("usage-breakdown")
 {
     public int Count => Rows.Count;
+    public UsageExtra? Compaction { get; init; }
+    public UsageExtra? Unattributed { get; init; }
 }
 
 public sealed record EventsFileItem(string SessionId, long Bytes);
@@ -224,7 +251,11 @@ public sealed record EventsResult(
     string SessionId, bool Present, string? Note, EventScan Scan, IReadOnlyList<EventCountItem> EventCounts,
     IReadOnlyList<EventNameCount> Tools, IReadOnlyList<EventNameCount> PermissionKinds, IReadOnlyList<EventNameCount> Skills,
     long Aborts, long SubagentsStarted, long CompactionCount, IReadOnlyList<EventCompaction> Compactions,
-    IReadOnlyList<EventShutdown> Shutdowns) : ToolResult("events");
+    IReadOnlyList<EventShutdown> Shutdowns) : ToolResult("events")
+{
+    /// <summary>All shutdown events seen; <see cref="Shutdowns"/> holds the newest ones.</summary>
+    public long ShutdownCount { get; init; }
+}
 
 public sealed record RollupCompactions(
     long Count, IReadOnlyList<EventNameCount> ByTrigger, long? MedianPreCompactionTokens, long? MaxPreCompactionTokens,
@@ -250,6 +281,10 @@ public sealed record ActivityDayItem(string Day, long Turns, long Chats, long? R
 public sealed record ActivityResult(string? From, string? To, int Limit, IReadOnlyList<ActivityDayItem> Days) : ToolResult("activity")
 {
     public int Count => Days.Count;
+    /// <summary>Not part of any day's figures.</summary>
+    public UsageExtra? Compaction { get; init; }
+    public UsageExtra? Unattributed { get; init; }
+    public string? Note { get; init; }
 }
 
 /// <summary>
@@ -275,7 +310,12 @@ public sealed record UsageOverview(
     int SessionsWithUsage,
     UsageTotals Total,
     IReadOnlyList<UsageModelItem> ByModel,
-    IReadOnlyList<UsageMonthItem> ByMonth);
+    IReadOnlyList<UsageMonthItem> ByMonth)
+{
+    public UsageExtra? Compaction { get; init; }
+    public UsageExtra? Unattributed { get; init; }
+    public string? Note { get; init; }
+}
 
 public sealed record StatsResult(
     int TotalSessions,

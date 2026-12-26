@@ -259,14 +259,13 @@ public class RollupTests
             AddChat(fx, id, day);
             fx.WriteEvents(id, new[] { Abort, Shutdown(0, 0, 0, 0) });
         }
-        // Each file reports 300 MiB, counted at the 128 MiB per-file cap: four fill the 512 MiB budget exactly.
-        var store = new ChatStore(fx.Paths) { FileLength = _ => 300L * 1024 * 1024 };
+        // Each file reports 128 MiB: four fill the 512 MiB budget exactly.
+        var store = new ChatStore(fx.Paths) { FileLength = _ => 128L * 1024 * 1024 };
 
         var r = store.Rollup(null, null, null);
 
         Assert.Equal(4, r.ChatsScanned);
         Assert.Equal(1, r.ChatsSkipped);
-        Assert.Equal(4L * Caps.EventsMaxBytes, r.BytesScanned);
         Assert.Equal(Caps.RollupMaxBytes, r.BytesScanned);
         Assert.True(r.Truncated);
     }
@@ -418,11 +417,11 @@ public class RollupTests
     }
 
     [Fact]
-    public void Rollup_triggers_and_medians_cover_the_first_25_compactions_while_the_count_is_complete()
+    public void Rollup_triggers_and_medians_cover_the_newest_25_compactions_while_the_count_is_complete()
     {
         using var fx = new FixtureStore();
         AddChat(fx, A, 10);
-        // 25 "context" compactions with pre 10..250 and removed 1..25, then 5 "manual" ones the events cap drops.
+        // 25 "context" compactions with pre 10..250 and removed 1..25, then 5 "manual" ones: the oldest 5 drop out.
         var lines = Enumerable.Range(1, Caps.EventsCompactions).Select(i => Compaction("context", i * 10, i))
             .Concat(Enumerable.Repeat(Compaction("manual", 10_000, 9_000), 5))
             .Append(Shutdown(0, 0, 0, 0));
@@ -431,10 +430,10 @@ public class RollupTests
         var r = new ChatStore(fx.Paths).Rollup(null, null, null);
 
         Assert.Equal(Caps.EventsCompactions + 5, r.Compactions.Count);
-        Assert.Equal(new[] { ("context", (long)Caps.EventsCompactions) }, r.Compactions.ByTrigger.Select(x => (x.Name, x.Count)));
-        Assert.Equal(130, r.Compactions.MedianPreCompactionTokens);
-        Assert.Equal(250, r.Compactions.MaxPreCompactionTokens);
-        Assert.Equal(13, r.Compactions.MedianTokensRemoved);
+        Assert.Equal(new[] { ("context", 20L), ("manual", 5L) }, r.Compactions.ByTrigger.Select(x => (x.Name, x.Count)));
+        Assert.Equal(180, r.Compactions.MedianPreCompactionTokens);
+        Assert.Equal(10_000, r.Compactions.MaxPreCompactionTokens);
+        Assert.Equal(18, r.Compactions.MedianTokensRemoved);
         Assert.Equal((A, (long)Caps.EventsCompactions + 5), (r.TopChatsByCompactions[0].SessionId, r.TopChatsByCompactions[0].Count));
         Assert.True(r.Truncated);
     }

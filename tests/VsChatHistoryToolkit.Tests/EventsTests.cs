@@ -145,11 +145,15 @@ public class EventsTests
         using (var fx = new FixtureStore())
         {
             fx.AddSession(A);
-            fx.WriteEventsRaw(A, new string('x', Caps.EventsMaxBytes + 20));
-            var bytes = new ChatStore(fx.Paths).Events(A);
-            Assert.Equal(Caps.EventsMaxBytes, bytes.Scan.BytesScanned);
+            fx.WriteEventsRaw(A, new string('x', 20_020));
+            var bytes = EventsSummaryScanner.Scan(A, fx.Paths.EventsPath(A), 20_000, () => false);
+            Assert.Equal(20_000, bytes.Scan.BytesScanned);
             Assert.False(bytes.Scan.Complete);
             Assert.True(bytes.Truncated);
+
+            var late = EventsSummaryScanner.Scan(A, fx.Paths.EventsPath(A), Caps.EventsMaxBytes, () => true);
+            Assert.Equal(0, late.Scan.BytesScanned);
+            Assert.False(late.Scan.Complete);
         }
 
         using (var fx = new FixtureStore())
@@ -168,17 +172,22 @@ public class EventsTests
     {
         using var fx = new FixtureStore();
         fx.AddSession(A);
-        var lines = Enumerable.Range(0, Caps.EventsTop + 1).Select(i => "{\"type\":\"custom." + i + "\"}")
+        var lines = Enumerable.Range(0, Caps.EventsNames + 1).Select(i => "{\"type\":\"custom." + i + "\"}")
             .Concat(Enumerable.Repeat("{\"type\":\"session.compaction_complete\",\"data\":{}}", Caps.EventsCompactions + 1))
-            .Concat(Enumerable.Repeat("{\"type\":\"session.shutdown\",\"data\":{}}", Caps.EventsShutdowns + 1));
+            .Concat(Enumerable.Range(1, Caps.EventsShutdowns + 1).Select(i => "{\"type\":\"session.shutdown\",\"data\":{\"totalNanoAiu\":" + i +
+                ",\"modelMetrics\":{\"model-a\":{\"requests\":{\"count\":2,\"cost\":1}}}}}"));
         fx.WriteEvents(A, lines);
 
         var result = new ChatStore(fx.Paths).Events(A);
 
-        Assert.Equal(Caps.EventsTop, result.EventCounts.Count);
+        Assert.Equal(Caps.EventsNames, result.EventCounts.Count);
         Assert.Equal(Caps.EventsCompactions + 1, result.CompactionCount);
         Assert.Equal(Caps.EventsCompactions, result.Compactions.Count);
         Assert.Equal(Caps.EventsShutdowns, result.Shutdowns.Count);
+        Assert.Equal(Caps.EventsShutdowns + 1, result.ShutdownCount);
+        Assert.Equal(Caps.EventsShutdowns + 1, result.Shutdowns[^1].TotalNanoAiu);
+        Assert.Equal(("model-a", 2L), (result.Shutdowns[^1].Models![0].Model, result.Shutdowns[^1].Models![0].Requests!.Count));
+        Assert.Contains("shutdowns (newest 10 of 11)", result.Note);
         Assert.True(result.Truncated);
     }
 
