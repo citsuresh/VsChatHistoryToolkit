@@ -8,7 +8,7 @@ public sealed class ParsedArgs
 {
     private static readonly HashSet<string> ValueOptions = new(StringComparer.Ordinal)
     {
-        "limit", "repo", "cwd", "branch", "from", "to", "index", "range", "max-chars", "root", "log-dir", "path", "by", "model", "group-by",
+        "limit", "repo", "cwd", "branch", "from", "to", "index", "range", "max-chars", "root", "log-dir", "path", "by", "model", "group-by", "commit", "work-item",
     };
 
     private static readonly HashSet<string> Flags = new(StringComparer.Ordinal)
@@ -76,6 +76,12 @@ public sealed class ParsedArgs
             foreach (var name in new[] { "model", "group-by" })
                 if (p._options.ContainsKey(name))
                     throw new ToolkitException(ErrorKind.Usage, $"Option '--{name}' is only supported by usage-breakdown.");
+        }
+        if (p.Command != "refs")
+        {
+            foreach (var name in new[] { "commit", "work-item" })
+                if (p._options.ContainsKey(name))
+                    throw new ToolkitException(ErrorKind.Usage, $"Option '--{name}' is only supported by refs.");
         }
         return p;
     }

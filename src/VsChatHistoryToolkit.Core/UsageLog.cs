@@ -18,7 +18,8 @@ internal record struct Counters(long Requests, long Input, long Output, long Cac
 
 /// <summary>One model request (session.usage_record) or one context compaction.</summary>
 internal sealed record LogRequest(
-    string Model, Counters Use, double Cost, long DurationMs, string? At, int? TurnIndex, string? AgentId);
+    string Model, Counters Use, double Cost, long DurationMs, string? At, int? TurnIndex, string? AgentId,
+    string? Effort = null, string? Initiator = null, string? FinishReason = null, long? ContentFiltered = null);
 
 internal sealed record LogFile(string Path, string Tool, int? TurnIndex, string? At);
 
@@ -93,7 +94,8 @@ internal static class UsageLog
                         var model = Text(u, "model") ?? "";
                         var use = Read(u) with { Requests = 1 };
                         data.Requests.Add(new LogRequest(model, use, Number(u, "cost"), Long(u, "duration"), at,
-                            turns > 0 ? turns - 1 : null, agent));
+                            turns > 0 ? turns - 1 : null, agent, Text(u, "reasoningEffort"), Text(u, "initiator"),
+                            Text(u, "finishReason"), Flag(u, "contentFilterTriggered")));
                         recorded[model] = recorded.GetValueOrDefault(model) + use;
                         break;
                     }
@@ -214,6 +216,10 @@ internal static class UsageLog
 
     private static string? Text(JsonElement value, string name) =>
         Property(value, name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+
+    /// <summary>1 or 0 for a recorded boolean; null when the log does not say.</summary>
+    private static long? Flag(JsonElement value, string name) =>
+        Property(value, name).ValueKind switch { JsonValueKind.True => 1, JsonValueKind.False => 0, _ => null };
 
     private static double Number(JsonElement value, string name) =>
         Property(value, name) is { ValueKind: JsonValueKind.Number } v && v.TryGetDouble(out var n) && double.IsFinite(n) && n > 0 ? n : 0;

@@ -11,6 +11,17 @@ public static class TextFormatter
         var sb = new StringBuilder();
         switch (result)
         {
+            case RefsResult s:
+                Line(sb,$"refs of {s.Id}");
+                if (s.Note is not null) Line(sb,$"  {s.Note}");
+                foreach (var b in s.Branches) Line(sb,$"  branch {b}");
+                foreach (var c in s.Commits) Line(sb,$"  commit {c}");
+                foreach (var w in s.WorkItems) Line(sb,$"  work item {w}");
+                break;
+            case RefSearchResult s:
+                Line(sb,$"refs: {s.Count} chat(s)");
+                foreach (var x in s.Sessions) Line(sb,$"  {x.SessionId}  {x.LastAt ?? "?"}  {x.Title ?? "(no title)"}");
+                break;
             case SchemaResult s:
                 Line(sb, $"schema: {s.SchemaVersion?.ToString() ?? "unknown"}; user_version: {s.UserVersion}");
                 foreach (var table in s.Tables)

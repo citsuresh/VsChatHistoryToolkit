@@ -5,6 +5,7 @@ This file is overwritten (not appended) at the end of each working session.
 ## Current Focus
 - Usage, statistics and files include chats from `session-state` logs, and `events` no longer cuts lists of large logs as early (`VERSION` 4, committed).
 - `VERSION` 5 adds `usage-breakdown` groupings `effort`, `initiator`, `finish_reason` and `content_filtered` counts.
+- `VERSION` 6: requests read from logs carry those values, and `refs` finds chats by head commit or work item from the logs. Visual Studio stopped writing `session-store.db` on 2026-12-14 on this machine, so recent data comes from the logs.
 
 ## Open Tasks / Known Issues
 - CopilotUsageMeter publishes its own CLI copy and must republish it to get these changes.

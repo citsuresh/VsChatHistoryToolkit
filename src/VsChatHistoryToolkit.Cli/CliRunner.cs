@@ -26,6 +26,8 @@ public static class CliRunner
           rollup [--from DATE] [--to DATE] [--limit N]
           files <id> [--limit N]
           files --path <text> [--limit N]
+          refs <id>
+          refs --commit <sha> | --work-item <number> [--limit N]
           stats
           doctor
           schema
@@ -155,6 +157,16 @@ public static class CliRunner
                 if (path is null) return store.Files(a.Require(1, filesUsage)[0], a.IntOption("limit"));
                 a.Require(0, filesUsage);
                 return store.FilesByPath(path, a.IntOption("limit"));
+            }
+
+            case "refs":
+            {
+                const string refsUsage = "refs <id>  or  refs --commit <sha> | --work-item <number> [--limit N]";
+                var commit = a.Option("commit");
+                long? workItem = a.IntOption("work-item");
+                if (commit is null && workItem is null) return store.Refs(a.Require(1, refsUsage)[0]);
+                a.Require(0, refsUsage);
+                return store.FindByRef(commit, workItem, a.IntOption("limit"));
             }
 
             case "stats":

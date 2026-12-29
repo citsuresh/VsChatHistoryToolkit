@@ -3,7 +3,9 @@
 Ideas found by surveying `session-store.db` and the `events.jsonl` logs (field names and counts only; no chat text was read).
 
 ## Done
-`usage-breakdown` groupings by reasoning effort, initiator and finish reason, with content-filter counts (`VERSION` 5).
+`usage-breakdown` groupings by reasoning effort, initiator and finish reason, with content-filter counts (`VERSION` 5).
+
+`refs` (`VERSION` 6): branches, head commits and work item ids from session logs; `session_refs` had 0 rows on one machine.
 
 `usage`, peak and last prompt size, `files`, `usage-top`, `doctor`, `events` (compactions, session-end facts, tool, skill and permission counts, aborts, subagents), `activity`, fractional-second date bounds, and `credits` (sum of `request_multiplier`) in the usage commands.
 
@@ -19,8 +21,8 @@ Ideas found by surveying `session-store.db` and the `events.jsonl` logs (field n
 
 ## Ideas not built
 - **Folder-only chats:** renaming and subagent messages. (Usage and files are read since `VERSION` 4; the relation of log credits to the chat footer is unverified.)
+- **Log scan cost:** every usage command rereads all session logs (11.5 s for 280 logs, 2.4 GB, on one machine, against a 30 s budget); consider a cache of parsed figures.
 - **Latency figures:** time to first token and inter-token latency per model or day, from `time_to_first_token_ms`, `inter_token_latency_ms` and `output_ttft_ms` (schema 10). Caveat: the values include network round trip, service load and queueing and depend on prompt size, so they show that requests were slow, not why. Compare medians over many requests and similar prompt sizes; check how often the columns are filled first.
-- **Linked references:** `session_refs` had 0 rows when checked on one machine (2026-12-29), so no command was built; look again if it fills up.
 - **`doctor` extras:** chats whose log has no session-end event (crashed or still running), duplicates in `session_files`.
 
 ## Out of scope for now

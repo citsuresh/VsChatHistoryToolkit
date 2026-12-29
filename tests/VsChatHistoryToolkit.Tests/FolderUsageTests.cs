@@ -114,6 +114,29 @@ public sealed class FolderUsageTests
         Assert.Contains("not unattributed usage", dated.Note);
     }
 
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(10, true)]
+    [InlineData(10, false)]
+    public void Log_requests_carry_their_categories_into_the_breakdown(int version, bool withTable)
+    {
+        using var fx = new FixtureStore(version);
+        if (withTable) fx.AddUsageTable();
+        string Categorised(long input, string? effort, string initiator, string finish, bool filtered) => Event("session.usage_record",
+            new { usage = new { model = "m", inputTokens = input, outputTokens = 1, reasoningEffort = effort, initiator, finishReason = finish, contentFilterTriggered = filtered } });
+        AddLog(fx, Folder, User("one"), Categorised(10, "high", "user", "stop", false), Categorised(20, null, "sub-agent", "not a short token", true),
+            Request(40, 1, 0));
+        var store = new ChatStore(fx.Paths);
+
+        var effort = store.UsageBreakdown(null, null, null, null, "effort", null);
+        Assert.Equal(new[] { "high", "unknown" }, effort.Rows.Select(x => x.Effort).Order());
+        Assert.Equal(1, effort.Total!.ContentFiltered);
+        Assert.Equal(new[] { "sub-agent", "unknown", "user" }, store.UsageBreakdown(null, null, null, null, "initiator", null).Rows.Select(x => x.Initiator).Order());
+        var finish = store.UsageBreakdown(null, null, null, null, "finish_reason", null);
+        Assert.Equal(new[] { "other", "stop", "unknown" }, finish.Rows.Select(x => x.FinishReason).Order());
+        Assert.Null(finish.Rows.Single(x => x.FinishReason == "unknown").ContentFiltered); // the log did not record the flag
+    }
+
     [Fact]
     public void Database_only_figures_are_unchanged_by_other_folder_chats()
     {

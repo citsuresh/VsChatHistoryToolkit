@@ -184,6 +184,11 @@ public sealed partial class ChatStore
         }
     }
 
+    private static readonly (string Name, string Type)[] CategoryColumns =
+    {
+        ("reasoning_effort", "TEXT"), ("initiator", "TEXT"), ("finish_reason", "TEXT"), ("content_filter_triggered", "INTEGER"),
+    };
+
     private static void AddUsage(SqliteConnection mem, SqliteTransaction tx, Merged merged, string id, UsageLogData data)
     {
         if (data.Requests.Count == 0 && data.Compactions.Count == 0 && data.Gap.Count == 0 && data.GapNanoAiu == 0) return;
@@ -220,6 +225,11 @@ public sealed partial class ChatStore
             return true;
         }
 
+        // Categories newer than the required columns: added to the copy when the store's table does not have them.
+        foreach (var (name, type) in CategoryColumns)
+            if (data.Requests.Count > 0 && !columns.Contains(name))
+                Run(mem, tx, $"ALTER TABLE assistant_usage_events ADD COLUMN {name} {type}");
+
         var multiplier = columns.Contains("request_multiplier");
         foreach (var q in data.Requests)
         {
@@ -227,11 +237,12 @@ public sealed partial class ChatStore
             var values = new List<object?>
             {
                 id, q.TurnIndex, q.AgentId, q.Model, q.Use.Input, q.Use.Output, q.Use.CacheRead, q.Use.CacheWrite,
-                q.Use.Reasoning, q.Use.NanoAiu, q.DurationMs, q.At,
+                q.Use.Reasoning, q.Use.NanoAiu, q.DurationMs, q.At, q.Effort, q.Initiator, q.FinishReason, q.ContentFiltered,
             };
             if (multiplier) values.Add(q.Cost);
-            Run(mem, tx, "INSERT INTO assistant_usage_events(session_id, turn_index, agent_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_nano_aiu, duration_ms, created_at"
-                + (multiplier ? ", request_multiplier) VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)" : ") VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)"),
+            Run(mem, tx, "INSERT INTO assistant_usage_events(session_id, turn_index, agent_id, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, total_nano_aiu, duration_ms, created_at, "
+                + string.Join(", ", CategoryColumns.Select(c => c.Name)) + (multiplier ? ", request_multiplier" : "")
+                + ") VALUES(" + string.Join(",", Enumerable.Range(0, values.Count).Select(i => "$" + i.ToString(CultureInfo.InvariantCulture))) + ")",
                 values.ToArray());
             merged.FromLogs = true;
         }

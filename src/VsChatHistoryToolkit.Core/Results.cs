@@ -342,3 +342,15 @@ public sealed record ChangeResult(
     SessionState After,
     string Note,
     IReadOnlyList<string>? Warnings = null) : ToolResult(Command);
+
+/// <summary>What one chat's log says it worked on. Commits are the head commit at the start or resume of the chat.</summary>
+public sealed record RefsResult(
+    string Id, bool Recorded, string? Note, IReadOnlyList<string> Branches, IReadOnlyList<string> Commits, IReadOnlyList<long> WorkItems)
+    : ToolResult("refs");
+
+public sealed record RefChat(string SessionId, string? Title, string TitleSource, string? LastAt);
+
+public sealed record RefSearchResult(int Limit, IReadOnlyList<RefChat> Sessions) : ToolResult("refs")
+{
+    public int Count => Sessions.Count;
+}
