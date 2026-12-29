@@ -3,7 +3,8 @@
 This file is overwritten (not appended) at the end of each working session.
 
 ## Current Focus
-- Usage, statistics and files include chats from `session-state` logs, and `events` no longer cuts lists of large logs as early; `VERSION` 4, not committed.
+- Usage, statistics and files include chats from `session-state` logs, and `events` no longer cuts lists of large logs as early (`VERSION` 4, committed).
+- `VERSION` 5 adds `usage-breakdown` groupings `effort`, `initiator`, `finish_reason` and `content_filtered` counts.
 
 ## Open Tasks / Known Issues
 - CopilotUsageMeter publishes its own CLI copy and must republish it to get these changes.

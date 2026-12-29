@@ -216,11 +216,12 @@ public sealed record UsageTopResult(string By, string? From, string? To, bool Re
 }
 
 public sealed record UsageBreakdownTotals(
-    long Requests, long NanoAiu, double? Credits, long? InputTokens, long? OutputTokens, long Chats, long IncompleteRequests = 0);
+    long Requests, long NanoAiu, double? Credits, long? InputTokens, long? OutputTokens, long Chats, long IncompleteRequests = 0, long? ContentFiltered = null);
 
 public sealed record UsageBreakdownItem(
     string? Day, string? Repo, string? Model,
-    long Requests, long NanoAiu, double? Credits, long? InputTokens, long? OutputTokens, long Chats, long IncompleteRequests = 0);
+    long Requests, long NanoAiu, double? Credits, long? InputTokens, long? OutputTokens, long Chats, long IncompleteRequests = 0, long? ContentFiltered = null,
+    string? Effort = null, string? Initiator = null, string? FinishReason = null);
 
 public sealed record UsageBreakdownResult(
     string? From, string? To, IReadOnlyList<string> GroupBy, bool Recorded, string? Note, int Limit,

@@ -113,7 +113,7 @@ public static class TextFormatter
                 Line(sb,$"usage-breakdown: {s.Count} row(s) by {string.Join(",", s.GroupBy)}{(s.From is null ? "" : $" from {s.From}")}{(s.To is null ? "" : $" before {s.To}")}");
                 if (s.Note is not null) Line(sb,$"  {s.Note}");
                 if (s.Total is { } total)
-                    Line(sb,$"  total: {BreakdownLine(total.Requests, total.NanoAiu, total.Credits, total.InputTokens, total.OutputTokens, total.Chats, total.IncompleteRequests)}");
+                    Line(sb,$"  total: {BreakdownLine(total.Requests, total.NanoAiu, total.Credits, total.InputTokens, total.OutputTokens, total.Chats, total.IncompleteRequests)}{(total.ContentFiltered > 0 ? $", {total.ContentFiltered} content filtered" : "")}");
                 AppendExtras(sb, s.Compaction, s.Unattributed, unattributedInTotal: s.From is null && s.To is null);
                 foreach (var x in s.Rows)
                 {
@@ -121,7 +121,10 @@ public static class TextFormatter
                     if (x.Day is not null) keys.Add($"day {x.Day}");
                     if (x.Repo is not null) keys.Add($"repo {x.Repo}");
                     if (x.Model is not null) keys.Add($"model {x.Model}");
-                    Line(sb,$"  {string.Join("  ", keys)}: {BreakdownLine(x.Requests, x.NanoAiu, x.Credits, x.InputTokens, x.OutputTokens, x.Chats, x.IncompleteRequests)}");
+                    if (x.Effort is not null) keys.Add($"effort {x.Effort}");
+                    if (x.Initiator is not null) keys.Add($"initiator {x.Initiator}");
+                    if (x.FinishReason is not null) keys.Add($"finish_reason {x.FinishReason}");
+                    Line(sb,$"  {string.Join("  ", keys)}: {BreakdownLine(x.Requests, x.NanoAiu, x.Credits, x.InputTokens, x.OutputTokens, x.Chats, x.IncompleteRequests)}{(x.ContentFiltered > 0 ? $", {x.ContentFiltered} content filtered" : "")}");
                 }
                 break;
             case DoctorResult s:

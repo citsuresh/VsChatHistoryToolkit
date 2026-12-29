@@ -329,9 +329,9 @@ public sealed partial class ChatStore
         string? from, string? to, string? repo, string? model, string? groupBy, int? limit)
     {
         var requested = (groupBy ?? "day,repo,model").Split(',').Select(x => x.Trim().ToLowerInvariant()).ToArray();
-        string[] keys = { "day", "repo", "model" };
+        string[] keys = { "day", "repo", "model", "effort", "initiator", "finish_reason" };
         if (requested.Any(x => !keys.Contains(x)) || requested.Distinct().Count() != requested.Length)
-            throw new ToolkitException(ErrorKind.Usage, "--group-by must be a non-empty combination of day, repo, model, without duplicates.");
+            throw new ToolkitException(ErrorKind.Usage, "--group-by must be a non-empty combination of day, repo, model, effort, initiator, finish_reason, without duplicates.");
         var groups = keys.Where(requested.Contains).ToArray();
         var take = limit ?? Caps.UsageBreakdownDefaultLimit;
         if (take < 1) throw new ToolkitException(ErrorKind.Usage, "--limit must be at least 1.");
@@ -367,10 +367,21 @@ public sealed partial class ChatStore
         var day = groups.Contains("day") ? "request_day" : "NULL";
         var repository = groups.Contains("repo") ? "repository" : "NULL";
         var requestModel = groups.Contains("model") ? "request_model" : "NULL";
+        // Request categories exist only on newer stores; a missing column or value groups as 'unknown'.
+        var usageColumns = ColumnsOf(conn, null, "assistant_usage_events");
+        conn.CreateFunction<string?, string>("usage_label", UsageLabel, isDeterministic: true);
+        string Category(string column) => usageColumns.Contains(column) ? $"usage_label(u.{column})" : "'unknown'";
+        var effort = groups.Contains("effort") ? "request_effort" : "NULL";
+        var initiator = groups.Contains("initiator") ? "request_initiator" : "NULL";
+        var finish = groups.Contains("finish_reason") ? "request_finish" : "NULL";
+        var filtered = usageColumns.Contains("content_filter_triggered") ? "u.content_filter_triggered" : "NULL";
         var grouping = string.Join(", ", groups.Select(x => x switch
         {
             "day" => "request_day",
             "repo" => "repository",
+            "effort" => "request_effort",
+            "initiator" => "request_initiator",
+            "finish_reason" => "request_finish",
             _ => "request_model",
         }));
         var aggregates = $"""
@@ -378,7 +389,8 @@ public sealed partial class ChatStore
             {(credits ? CreditsSum : "NULL")} AS credits,
             CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(input_tokens) END AS input_tokens, CASE WHEN COUNT(*) = 0 THEN 0 ELSE SUM(output_tokens) END AS output_tokens,
             COUNT(DISTINCT session_id) AS chats,
-            COALESCE(SUM(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL THEN 1 ELSE 0 END), 0) AS incomplete_requests
+            COALESCE(SUM(CASE WHEN input_tokens IS NULL OR output_tokens IS NULL THEN 1 ELSE 0 END), 0) AS incomplete_requests,
+            SUM(CASE WHEN content_filter_triggered IS NULL THEN NULL WHEN content_filter_triggered <> 0 THEN 1 ELSE 0 END) AS content_filtered
             """;
         using var cmd = conn.CreateCommand();
         // One statement keeps total and rows on the same read snapshot, including while VS records more requests.
@@ -388,22 +400,25 @@ public sealed partial class ChatStore
                        COALESCE(NULLIF(s.repository, ''), 'unknown') AS repository,
                        COALESCE(NULLIF(u.model, ''), 'unknown') AS request_model,
                        u.input_tokens, u.output_tokens, u.total_nano_aiu,
-                       {(credits ? "u.request_multiplier" : "NULL")} AS request_multiplier
+                       {(credits ? "u.request_multiplier" : "NULL")} AS request_multiplier,
+                       {Category("reasoning_effort")} AS request_effort, {Category("initiator")} AS request_initiator,
+                       {Category("finish_reason")} AS request_finish, {filtered} AS content_filter_triggered
                 FROM assistant_usage_events u LEFT JOIN sessions s ON s.id = u.session_id
                 WHERE ($from IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', u.created_at) >= $from)
                   AND ($to IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', u.created_at) < $to)
                   AND ($repo IS NULL OR s.repository LIKE $repo ESCAPE '\')
                   AND model_contains(u.model, $model)
             ), grouped AS (
-                SELECT {day} AS day, {repository} AS repo, {requestModel} AS model, {aggregates}
+                SELECT {day} AS day, {repository} AS repo, {requestModel} AS model, {aggregates},
+                       {effort} AS effort, {initiator} AS initiator, {finish} AS finish_reason
                 FROM filtered GROUP BY {grouping}
             ), limited AS (
                 SELECT 1 AS row_kind, * FROM grouped
-                ORDER BY day DESC, nano_aiu DESC, repo, model LIMIT $n
+                ORDER BY day DESC, nano_aiu DESC, repo, model, effort, initiator, finish_reason LIMIT $n
             )
-            SELECT 0 AS row_kind, NULL AS day, NULL AS repo, NULL AS model, {aggregates} FROM filtered
+            SELECT 0 AS row_kind, NULL AS day, NULL AS repo, NULL AS model, {aggregates}, NULL, NULL, NULL FROM filtered
             UNION ALL SELECT * FROM limited
-            ORDER BY row_kind, day DESC, nano_aiu DESC, repo, model
+            ORDER BY row_kind, day DESC, nano_aiu DESC, repo, model, effort, initiator, finish_reason
             """;
         cmd.Parameters.AddWithValue("$from", (object?)from ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$to", (object?)to ?? DBNull.Value);
@@ -421,7 +436,8 @@ public sealed partial class ChatStore
             if (rows.Count == take) { truncated = true; break; }
             var totals = ReadBreakdownTotals(r, credits);
             rows.Add(new UsageBreakdownItem(Str(r, 1), Str(r, 2), Str(r, 3), totals.Requests, totals.NanoAiu,
-                totals.Credits, totals.InputTokens, totals.OutputTokens, totals.Chats, totals.IncompleteRequests));
+                totals.Credits, totals.InputTokens, totals.OutputTokens, totals.Chats, totals.IncompleteRequests,
+                totals.ContentFiltered, Str(r, 12), Str(r, 13), Str(r, 14)));
         }
         var note = truncated ? $"Rows are limited to {take}; total covers all filtered requests." : null;
         if (total.IncompleteRequests > 0)
@@ -459,7 +475,15 @@ public sealed partial class ChatStore
 
     private static UsageBreakdownTotals ReadBreakdownTotals(SqliteDataReader r, bool credits) =>
         new(r.GetInt64(4), r.GetInt64(5), credits ? ReadCredits(r, 6, r.GetInt64(4)) : null,
-            r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8), r.GetInt64(9), r.GetInt64(10));
+            r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetInt64(8), r.GetInt64(9), r.GetInt64(10),
+            r.IsDBNull(11) ? null : r.GetInt64(11));
+
+    /// <summary>A stored category value as a short plain token: 'unknown' when empty, 'other' when it is not a token.</summary>
+    private static string UsageLabel(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "unknown";
+        return value.Length <= 40 && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.') ? value : "other";
+    }
 
     /// <summary>Returns a bounded summary of selected event metadata for one session.</summary>
     /// <summary>

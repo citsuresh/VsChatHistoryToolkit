@@ -20,7 +20,7 @@ public static class CliRunner
           usage <id> [--by-turn]
           usage-turns <id> [--limit N]
           usage-top [--from DATE] [--to DATE] [--by requests|tokens|aiu|credits] [--limit N]
-          usage-breakdown [--from DATE] [--to DATE] [--repo TEXT] [--model TEXT] [--group-by day,repo,model] [--limit N]
+          usage-breakdown [--from DATE] [--to DATE] [--repo TEXT] [--model TEXT] [--group-by day,repo,model,effort,initiator,finish_reason] [--limit N]
           events <id>
           activity [--from DATE] [--to DATE] [--limit N]
           rollup [--from DATE] [--to DATE] [--limit N]
@@ -129,7 +129,7 @@ public static class CliRunner
                 return store.UsageTop(a.Option("from"), a.Option("to"), a.Option("by"), a.IntOption("limit"));
 
             case "usage-breakdown":
-                a.Require(0, "usage-breakdown [--from DATE] [--to DATE] [--repo TEXT] [--model TEXT] [--group-by day,repo,model] [--limit N]");
+                a.Require(0, "usage-breakdown [--from DATE] [--to DATE] [--repo TEXT] [--model TEXT] [--group-by day,repo,model,effort,initiator,finish_reason] [--limit N]");
                 return store.UsageBreakdown(a.Option("from"), a.Option("to"), a.Option("repo"), a.Option("model"),
                     a.Option("group-by"), a.IntOption("limit"));
 
